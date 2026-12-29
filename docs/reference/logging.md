@@ -10,7 +10,7 @@
 | `/Power/Inputs` | Connected、VoltageVolts、ControllerVolts、TotalCurrentAmps | PDH 总电流只作对照。PDH 断连或电压无效时改用主控电压。两路均失效当拍进入 CRITICAL。`MissingInputs` 表示逐台电机取电数据不全 |
 | `/Drive/State`、`/Elevator/Inputs` | SupplyCurrentAmps、SupplyAgeSeconds、SupplyValid、SupplyStatus | 带符号原值。前四行走、后四转向，组内 FL/FR/BL/BR，电梯主、从。原 DriveCurrentAmps、SteerCurrentAmps、StatorCurrentAmps、FollowerStatorCurrentAmps 仍为定子电流 |
 | 同上 | LimitTargetAmps、LimitConfirmedAmps、LimitGeneration、LimitDurationMs、LimitStatus | 下一次输入采样记录单机目标、最后确认、目标代次、上次调用耗时和结果。NaN 未知，正无穷表示原上限未启用。`BASELINE` 表示启动读回成功，`BASELINE_<CTRE 返回名>` 表示最终读失败，`OK` 表示厂商写入成功。同一目标重试不增加代次，耗时只表示上一次调用，不能由代次推算尝试次数。回放只恢复诊断 |
-| `/Field/World`、`/Field/LayoutId`、`/Field/Definition` | 开局记录本次场地、完整布局名和布局配置原文 | 回放按同版记录加载场地，用这张地图复核任务和候选。两项 Auto 始终可选 |
+| `/Field/World`、`/Field/LayoutId`、`/Field/Definition` | 开局记录场地、版型和 WPILib Field JSON 原文 | 同版回放从原文恢复尺寸与标签，策略坐标随程序。旧版属性文本日志需用对应旧程序回放 |
 | `/RealOutputs/Simulation/Run/*` | Engine、Version、World、Vehicle、Start、Input、Exercise、Condition、Seed、Battery | 启动时本次模型与初态。单点用 PATHFIND，三桩和重启用 THREE_POST。Start 是摆车位置，之后 DS 换路线、定位重置均不改变车身位置。只在 SIM 写出 |
 | 同上 | WheelGrip、WheelWearMm、FrameClearanceMm、Tire、SteerDragNm、SteerInertia、Underbody、DevicePeriod、StepSeconds | 全场抓地倍率、半径减少量和新轮梁高 mm、轮胎与转向参数、车底估算、设备周期和物理步长 s。机器人继续读本车的标称配置 |
 | `/RealOutputs/Simulation/Physics/*` | Time、DeviceTime、AgeSeconds、Steps、PendingSeconds、DroppedSeconds、Overflow | 物理秒、最新设备回调时间 s、快照年龄 s、本批子步数、不足一步的余量 s、累计丢时 s 和溢出计数。对照传感器用 DeviceTime，对照接触用 Time，避免混用两种时钟 |
@@ -171,13 +171,13 @@ REPLAY 由 `WPILOGReader` 读源日志原始输入、`Logger.processInputs` 恢�
 
 `Pathfinding/TargetPose` 是控制器按当前路线和进度采样的参考位姿。检查选对路线时，先按[练习场景](verification-scenarios.md#3-可执行场景)确定预期终点，再分别核对成功时的参考位姿和估计位姿。选错路线也可能让这两份日志彼此吻合。
 
-`Pathfinding/Name` 标识目标，`Source` 区分入口。`Passed` 只在实测位置和方向满足门要求后推进。若正赛在该门请求了机构动作，另看 `Superstructure/RequestStatus` 和 `BlockedBy`。
+两种寻路命令用 `logAs(name, source)` 指定任务名和入口，分别写入 `Pathfinding/Name` 和 `Source`。省略时任务名取命令类名，来源留空。调度事件里的命令名始终用类名。`Passed` 只在实测位置和方向满足门要求后推进。若正赛在该门请求了机构动作，另看 `Superstructure/RequestStatus` 和 `BlockedBy`。
 
 驾驶端可按 5 Hz 只取两个 NT 最新值。订阅 `/AdvantageKit/RealOutputs/RobotState/Health/Issues` 和 `/AdvantageKit/RealOutputs/Superstructure/BlockedBy`，调试再展开模块原始输入。复位中属于等待，空视觉帧不代表相机掉线。瞬态故障回看本地日志。其他客户端全量订阅时，总流量仍会增加。
 
 ### 动态寻路
 
-按 `DriverStation/OpMode`、启动沿和 `Scheduler/Events` 定位命令。单点 Auto 和 Back 看 `PathfindToPose`，三桩看 `PathfindThroughPoses`。近点对位从绑定的 `Align/POSE` 追到 `DirectDriveToPose`，结果看 `Assist/*`。`Pathfinding/Source` 区分 `AUTONOMOUS` 和 `TELEOP`。预览看 `GoalPose` 和 `Waypoints`，启动当拍看 `Ready`，运行看 `Stage`，退出看 `Result`。遇到 `FAULT`，在同一拍核对 `RobotState/Pose/Precise`、联盟、`MapReady`、反馈输入、目标和跟偏。两项练习 Auto 还要查 `DriverStation/FMSAttached`。参见[实测场景](verification-scenarios.md#动态寻路)。
+按 `DriverStation/OpMode`、启动沿和 `Scheduler/Events` 定位命令。单点 Auto 和 Back 看 `PathfindToPose`，三桩看 `PathfindThroughPoses`。近点对位从 `Align/POSE` 追到 `DirectDriveToPose`，到位看 `Assist/AtGoal`。沿线驾驶从 `Align/LATERAL` 追到 `DirectDriveAlongLine`，到线看 `Assist/OnLine`。沿线允许纵向运动，`AtGoal` 始终为假。沿线缺驾驶输入源会记录 `Assist/Result=FAULT` 并停车。`Pathfinding/Source` 区分 `AUTONOMOUS` 和 `TELEOP`。预览看 `GoalPose` 和 `Waypoints`，启动当拍看 `Ready`，运行看 `Stage`，退出看 `Result`。遇到 `FAULT`，在同一拍核对 `RobotState/Pose/Precise`、联盟、`MapReady`、反馈输入、目标和跟偏。两项练习 Auto 还要查 `DriverStation/FMSAttached`。参见[实测场景](verification-scenarios.md#动态寻路)。
 
 | 原始输入或输出前缀 | 字段 | 读法 |
 | --- | --- | --- |

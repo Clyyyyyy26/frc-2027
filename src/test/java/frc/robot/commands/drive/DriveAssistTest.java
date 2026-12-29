@@ -7,15 +7,19 @@ import static org.junit.jupiter.api.Assertions.*;
 import frc.robot.Constants;
 import frc.robot.controls.DriverControls.DriveRequest;
 import frc.robot.field.FieldDefinition;
+import frc.robot.pathplanning.Navigator;
 import frc.robot.pathplanning.follower.PoseController;
 import frc.robot.pathplanning.input.TrajectoryConfig;
+import frc.robot.pathplanning.planner.PathfindingRig;
 import frc.robot.robotstate.PoseState;
 import frc.robot.subsystems.drive.Drive;
 import frc.robot.subsystems.drive.DriveConfig;
 import frc.robot.support.FakeDriveIO;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.DoubleSupplier;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -74,6 +78,11 @@ class DriveAssistTest {
     return new Drive(io, DriveConfig.combatA(), () -> false, Timer::getTimestamp, poseState);
   }
 
+  private static Navigator navigator(Drive drive, PoseState pose, DoubleSupplier clock) {
+    var field = FieldDefinition.forWorld("practice").loadField();
+    return new Navigator(drive, pose, field, new PathfindingRig().planner, clock);
+  }
+
   private static void scheduleAndTick(Drive drive, Command command) {
     Scheduler.getDefault().schedule(command);
     tick(drive);
@@ -96,14 +105,9 @@ class DriveAssistTest {
       tick(drive);
       drive.resetPose(Pose2d.ZERO);
       var c =
-          new DirectDriveToPose(
-              drive,
-              poseState,
-              Pose2d.ZERO,
-              Timer::getTimestamp,
-              override::get,
-              FieldDefinition.forWorld("practice").loadField(),
-              0);
+          navigator(drive, poseState, Timer::getTimestamp)
+              .directDriveToPose(Pose2d.ZERO)
+              .withManualOverride(override::get);
 
       scheduleAndTick(drive, c);
       runUntilFinished(drive, c, 530);
@@ -171,14 +175,9 @@ class DriveAssistTest {
       drive.resetPose(new Pose2d(1, 3, Rotation2d.ZERO));
       var goal = new Pose2d(3, 3, Rotation2d.ZERO);
       var align =
-          new DirectDriveToPose(
-              drive,
-              pose,
-              goal,
-              Timer::getTimestamp,
-              () -> false,
-              FieldDefinition.forWorld("practice").loadField(),
-              .6);
+          navigator(drive, pose, Timer::getTimestamp)
+              .directDriveToPose(goal)
+              .withApproachMeters(.6);
 
       scheduleAndTick(drive, align);
       // 离接近点只有 5 cm 时应切到最终目标。随后退到接近点前方，仍应朝终点加速。
@@ -212,16 +211,9 @@ class DriveAssistTest {
     try (var drive = drive(io, pose)) {
       tick(drive);
       drive.resetPose(Pose2d.ZERO);
-      var field = FieldDefinition.forWorld("practice").loadField();
+      var nav = navigator(drive, pose, Timer::getTimestamp);
       var invalid =
-          new DirectDriveToPose(
-              drive,
-              pose,
-              new Pose2d(.3, 2, Rotation2d.ZERO),
-              Timer::getTimestamp,
-              () -> false,
-              field,
-              .6);
+          nav.directDriveToPose(new Pose2d(.3, 2, Rotation2d.ZERO)).withApproachMeters(.6);
 
       drive.resetPose(new Pose2d(-1, 2, Rotation2d.ZERO));
       scheduleAndTick(drive, invalid);
@@ -230,15 +222,7 @@ class DriveAssistTest {
       assertTrue(io.stopped);
 
       drive.resetPose(new Pose2d(1, 3, Rotation2d.ZERO));
-      var far =
-          new DirectDriveToPose(
-              drive,
-              pose,
-              new Pose2d(3, 3, Rotation2d.ZERO),
-              Timer::getTimestamp,
-              () -> false,
-              field,
-              .6);
+      var far = nav.directDriveToPose(new Pose2d(3, 3, Rotation2d.ZERO)).withApproachMeters(.6);
       scheduleAndTick(drive, far);
       runUntilFinished(drive, far, 480);
       drive.resetPose(new Pose2d(2.4, 3, Rotation2d.ZERO));
@@ -259,15 +243,7 @@ class DriveAssistTest {
       drive.resetPose(Pose2d.ZERO);
       var goal = new Pose2d(1, 1, Rotation2d.ZERO);
       var now = new AtomicReference<>(0.);
-      var direct =
-          new DirectDriveToPose(
-              drive,
-              pose,
-              goal,
-              now::get,
-              () -> false,
-              FieldDefinition.forWorld("practice").loadField(),
-              0);
+      var direct = navigator(drive, pose, now::get).directDriveToPose(goal);
 
       scheduleAndTick(drive, direct);
       int before = io.velocityWrites;
@@ -280,15 +256,13 @@ class DriveAssistTest {
 
       var reads = new AtomicInteger();
       var assist =
-          new AssistDriveAlongLine(
-              drive,
-              pose,
-              () -> {
-                reads.incrementAndGet();
-                return new DriveRequest(true, .5, 0, 0, false, Rotation2d.ZERO);
-              },
-              goal,
-              now::get);
+          navigator(drive, pose, now::get)
+              .directDriveAlongLine(goal)
+              .withDriverInput(
+                  () -> {
+                    reads.incrementAndGet();
+                    return new DriveRequest(true, .5, 0, 0, false, Rotation2d.ZERO);
+                  });
 
       scheduleAndTick(drive, assist);
       before = io.velocityWrites;
@@ -303,6 +277,71 @@ class DriveAssistTest {
     }
   }
 
+  @Test
+  void lineNeedsDriverInputAndResamplesItWhenScheduledAgain() {
+    var io = new FakeDriveIO();
+    var pose = new PoseState(Timer::getTimestamp);
+    var scheduler = Scheduler.getDefault();
+
+    try (var drive = drive(io, pose)) {
+      tick(drive);
+      drive.resetPose(Pose2d.ZERO);
+      var nav = navigator(drive, pose, Timer::getTimestamp);
+      var missing = nav.directDriveAlongLine(Pose2d.ZERO);
+      int before = io.velocityWrites;
+      scheduleAndTick(drive, missing);
+
+      assertFalse(scheduler.isRunning(missing));
+      assertTrue(io.stopped);
+      assertEquals(before, io.velocityWrites);
+
+      var input = new AtomicReference<>(new DriveRequest(true, .5, 0, 0, false, Rotation2d.ZERO));
+      var line = nav.directDriveAlongLine(Pose2d.ZERO).withDriverInput(input::get);
+      assertEquals("DirectDriveAlongLine", line.name());
+      assertEquals(Set.of(drive), line.requirements());
+      scheduleAndTick(drive, line);
+      assertTrue(io.requestedVelocity.vx > 0);
+      scheduler.cancel(line);
+      assertTrue(io.stopped);
+      assertThrows(IllegalStateException.class, () -> line.withDriverInput(input::get));
+
+      input.set(new DriveRequest(true, -.5, 0, 0, false, Rotation2d.ZERO));
+      scheduleAndTick(drive, line);
+      assertTrue(io.requestedVelocity.vx < 0);
+    }
+  }
+
+  @Test
+  void firstStablePoseWinsAtDeadlineAndLaterDriftDoesNotTimeOut() {
+    var io = new FakeDriveIO();
+    var pose = new PoseState(Timer::getTimestamp);
+    var now = new AtomicReference<>(0.);
+
+    try (var drive = drive(io, pose)) {
+      tick(drive);
+      var goal = new Pose2d(3, 3, Rotation2d.ZERO);
+      drive.resetPose(Pose2d.ZERO);
+      var command = navigator(drive, pose, now::get).directDriveToPose(goal);
+      scheduleAndTick(drive, command);
+      drive.resetPose(goal);
+      now.set(4.85);
+      tick(drive);
+      now.set(4.999);
+      tick(drive);
+      assertFalse(command.atGoal());
+      now.set(5.);
+      tick(drive);
+      assertTrue(command.atGoal());
+
+      drive.resetPose(new Pose2d(2, 3, Rotation2d.ZERO));
+      now.set(11.);
+      tick(drive);
+      assertTrue(Scheduler.getDefault().isRunning(command));
+      assertFalse(command.atGoal());
+      assertTrue(io.requestedVelocity.vx > 0);
+    }
+  }
+
   @Tag("drive")
   @Test
   void lateralOverrideUsesRawIntentInTheCorrectFrame() {
@@ -312,14 +351,14 @@ class DriveAssistTest {
     for (var reference : List.of(x, Rotation2d.PI)) {
       var forward = new DriveRequest(true, 1, 0, 0, false, reference);
 
-      assertFalse(DriveCommands.lateralOverride(forward, x));
-      assertTrue(DriveCommands.lateralOverride(forward, y));
+      assertFalse(forward.lateralOverride(x));
+      assertTrue(forward.lateralOverride(y));
 
       var edge = new DriveRequest(true, 0, .25, .15, false, reference);
-      assertFalse(DriveCommands.lateralOverride(edge, x));
+      assertFalse(edge.lateralOverride(x));
 
       var slow = new DriveRequest(true, 0, .251, 0, true, reference);
-      assertTrue(DriveCommands.lateralOverride(slow, x));
+      assertTrue(slow.lateralOverride(x));
     }
   }
 
@@ -335,8 +374,9 @@ class DriveAssistTest {
       io.measuredVelocity = new ChassisVelocities(1, 0, 0);
       var request = new AtomicReference<>(new DriveRequest(true, 1, 0, 0, false, Rotation2d.ZERO));
       var align =
-          new AssistDriveAlongLine(
-              drive, pose, request::get, new Pose2d(3, 3, Rotation2d.ZERO), Timer::getTimestamp);
+          navigator(drive, pose, Timer::getTimestamp)
+              .directDriveAlongLine(new Pose2d(3, 3, Rotation2d.ZERO))
+              .withDriverInput(request::get);
 
       scheduleAndTick(drive, align);
       runUntilFinished(drive, align, 530);

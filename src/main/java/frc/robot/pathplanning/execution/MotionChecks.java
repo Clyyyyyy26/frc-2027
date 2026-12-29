@@ -129,6 +129,52 @@ public final class MotionChecks {
     return true;
   }
 
+  /** 每轮对位只限制首次持稳的时间。持稳后仍实时判断是否偏离。 */
+  public static final class Alignment {
+    private static final double TIMEOUT_SECONDS = 5;
+    private static final double STABLE_SECONDS = .15;
+    private double deadline;
+    private double stableSince = Double.NaN;
+
+    public Alignment(double start) {
+      deadline = start + TIMEOUT_SECONDS;
+    }
+
+    public boolean update(double now, boolean within) {
+      stableSince = MotionChecks.stableSince(within, stableSince, now);
+
+      if (now - stableSince >= STABLE_SECONDS) {
+        deadline = Double.POSITIVE_INFINITY;
+        return true;
+      }
+
+      return false;
+    }
+
+    public boolean timedOut(double now) {
+      return now >= deadline;
+    }
+  }
+
+  // 直接对位用平面距离与速率，沿线驾驶只比较横向分量。
+  public static boolean withinTolerance(double distance, double angle, double speed, double omega) {
+    return distance <= .05
+        && Math.abs(angle) <= Math.toRadians(2)
+        && speed <= .10
+        && Math.abs(omega) <= .15;
+  }
+
+  public static double stableSince(boolean within, double since, double now) {
+    if (!within) {
+      return Double.NaN;
+    }
+    if (Double.isNaN(since)) {
+      return now;
+    }
+
+    return since;
+  }
+
   private static boolean isFinite(Pose2d pose, ChassisVelocities speed) {
     return Double.isFinite(pose.getX())
         && Double.isFinite(pose.getY())

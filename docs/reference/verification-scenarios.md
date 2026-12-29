@@ -202,7 +202,7 @@
 ### 自动失败与交接
 
 - `RobotState/Pose/Precise` 变假时，核对同拍 `Pathfinding/Result=FAULT` 和停车。调度器已取消时查看 `Scheduler/Events`、驾驶站、手柄输入和实际输出。
-- 单点和 Back 只调度 `PathfindToPose`，三桩调度 `PathfindThroughPoses`。未启动的预览不应调度任一命令。[三门路线](../../src/test/java/frc/robot/commands/drive/PathfindToPoseTest.java)检查过门通知、连续跟随、终点停车、取消和超时。[容器测试](../../src/test/java/frc/robot/RobotContainerTest.java)核对预览或过门前取消时没有动作，停稳后原有根图只收到一次请求。
+- 单点和 Back 只调度 `PathfindToPose`，三桩调度 `PathfindThroughPoses`。未启动的预览不应调度任一命令。[三门路线](../../src/test/java/frc/robot/pathplanning/NavigatorTest.java)检查过门通知、连续跟随、终点停车、取消和超时。[容器测试](../../src/test/java/frc/robot/RobotContainerTest.java)核对预览或过门前取消时没有动作，停稳后原有根图只收到一次请求。
 - 在相同禁用 SIM 场景用一个 NT 客户端依次订阅摘要和全部 AdvantageKit 键。统一订阅周期，跳过初次同步后统计接收字节增量。恢复时核对 Issues 发空数组。
 
 ## 4. 补充检查
@@ -238,7 +238,7 @@
 
 实车和桌面蓝方均可[按住 Back 寻路](#动态寻路)。锁轮优先。Back 和任一对位或保向同时按下会取消辅助。平移原始合量超过 0.25 或转向绝对值超过 0.15 时驾驶员接管。断连、换模式或起步未停稳都要松开再按。
 
-锁轮、接管、失效或高优先级辅助退出后，松开所有辅助键再重按。平移始终按联盟视角，Start 和 LB 不改变参考。`teleop` 在转向和重连后复查同向推杆的实际场地位移。蓝方[练习目标](../../src/main/navigation/practice/layout.properties)为 (3 m, 3 m, 0°)，红方按场地换边。仅在已确认净空的区域使用。详见[对位目标和接管条件](coordinates-config.md#驾驶辅助的目标坐标)。
+锁轮、接管、失效或高优先级辅助退出后，松开所有辅助键再重按。平移始终按联盟视角，Start 和 LB 不改变参考。`teleop` 在转向和重连后复查同向推杆的实际场地位移。蓝方[练习目标](../../src/main/java/frc/robot/field/FieldConstants.java)为 (3 m, 3 m, 0°)，红方按场地换边。仅在已确认净空的区域使用。详见[对位目标和接管条件](coordinates-config.md#驾驶辅助的目标坐标)。
 
 在桌面 SIM 选已知联盟。蓝方从 (2 m, 2 m, 0°) 开始，红方使用对应的换边起点。对位需要 `PoseState.precise()`。观察 `Assist/Stage`、`TargetPose`、`Result`、`OnLine`、`AtGoal`、底盘请求和灯效任务。
 
