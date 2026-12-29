@@ -18,10 +18,6 @@ public final class WheelRadiusCalibration implements Command {
   private final Drive drive;
   private final PoseState poseState;
   private final DoubleSupplier clock;
-  private WheelSample initial;
-  private WheelSample last;
-  private double yaw;
-  private double started;
   private String result;
   private double[] radius;
 
@@ -33,58 +29,76 @@ public final class WheelRadiusCalibration implements Command {
 
   @Override
   public void run(Coroutine coroutine) {
-    initial = null;
-    last = null;
-    yaw = 0;
-    started = clock.getAsDouble();
-    record("RUNNING", new double[0]);
-    while (step()) coroutine.yield();
+    WheelSample initial = null;
+    WheelSample last = null;
+    double yaw = 0;
+    double started = clock.getAsDouble();
+    Logger.recordOutput("Calibration/AccumulatedYawRadians", yaw);
+
+    while (true) {
+      double now = clock.getAsDouble();
+      var sample = drive.wheelSample(now);
+
+      if (!poseState.healthy() || sample.isEmpty()) {
+        record("FAULT", new double[0]);
+        return;
+      }
+
+      var current = sample.get();
+
+      if (last != null && current.time() <= last.time()) {
+        record("FAULT", new double[0]);
+        return;
+      }
+      if (now - started >= 30) {
+        record("TIMEOUT", new double[0]);
+        return;
+      }
+
+      if (initial == null) {
+        initial = current;
+      } else {
+        // 累计最短角差，跨过 ±π 时也按同一方向计算行程。
+        yaw += current.yaw().minus(last.yaw()).getRadians();
+      }
+
+      last = current;
+      Logger.recordOutput("Calibration/AccumulatedYawRadians", yaw);
+      var measured = measure(initial, current, yaw);
+
+      if (Math.abs(yaw) >= 4 * Math.PI) {
+        String status = measured.length == 4 ? "COMPLETE" : "FAULT";
+        record(status, measured);
+        return;
+      }
+
+      record("RUNNING", measured);
+      double omega = Math.min(.6, (now - started) * .2);
+      drive.runVelocity(new ChassisVelocities(0, 0, omega));
+      coroutine.yield();
+    }
   }
 
-  private boolean step() {
-    double now = clock.getAsDouble();
-    var sample = drive.wheelSample(now);
-    if (!poseState.healthy() || sample.isEmpty()) return fail("FAULT");
-    var current = sample.get();
-    if (last != null && current.time() <= last.time()) return fail("FAULT");
-    if (now - started >= 30) return fail("TIMEOUT");
-
-    if (initial == null) {
-      initial = current;
-    } else {
-      // 累计最短角差，允许跨越 ±π，不混入与四角不同拍的航向。
-      yaw += current.yaw().minus(last.yaw()).getRadians();
-    }
-    last = current;
-    boolean done = Math.abs(yaw) >= 4 * Math.PI;
-    var measured = measure(current);
-    if (done) {
-      if (measured.length != 4) return fail("FAULT");
-      record("COMPLETE", measured);
-      return false;
-    }
-    record("RUNNING", measured);
-    drive.runVelocity(new ChassisVelocities(0, 0, Math.min(.6, (now - started) * .2)));
-    return true;
-  }
-
-  private double[] measure(WheelSample current) {
+  private double[] measure(WheelSample initial, WheelSample current, double yaw) {
     var model = drive.driveModel();
     var values = new double[4];
+
+    // 原地旋转时，每个轮心走过的弧长等于车身转角乘以该轮到车心的距离。
+    // 从行走电机转数中扣掉转舵带来的转数，再用弧长除以车轮转角求有效半径。
     for (int i = 0; i < 4; i++) {
       double rotor = current.rotor()[i] - initial.rotor()[i];
       double steer = current.steer()[i] - initial.steer()[i];
       double wheelRadians =
           Math.abs((rotor - model.couplingRatio() * steer) / model.driveRatio() * 2 * Math.PI);
-      if (!Double.isFinite(wheelRadians) || wheelRadians < 1e-6) return new double[0];
+
+      if (!Double.isFinite(wheelRadians) || wheelRadians < 1e-6) {
+        return new double[0];
+      }
+
       values[i] = Math.abs(yaw) * model.locations().get(i).getNorm() / wheelRadians;
     }
-    return values;
-  }
 
-  private boolean fail(String reason) {
-    record(reason, new double[0]);
-    return false;
+    return values;
   }
 
   private void record(String state, double[] values) {
@@ -92,7 +106,6 @@ public final class WheelRadiusCalibration implements Command {
     radius = values;
     Logger.recordOutput("Calibration/Result", result);
     Logger.recordOutput("Calibration/WheelRadiusMeters", radius);
-    Logger.recordOutput("Calibration/AccumulatedYawRadians", yaw);
   }
 
   String result() {

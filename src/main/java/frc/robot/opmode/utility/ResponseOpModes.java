@@ -1,4 +1,4 @@
-// 桌面专用的三个闭环响应入口，不进入实车包。
+// 三个独立的底盘闭环响应入口，运行条件与停车检查由 DriveResponse 负责。
 // 与电压辨识分开选择，每次只安排本次动作。
 package frc.robot.opmode.utility;
 
@@ -24,14 +24,14 @@ public abstract class ResponseOpModes extends RobotOpMode {
   @Override
   public final void start() {
     super.start();
-    Scheduler.getDefault()
-        .schedule(
-            new DriveResponse(
-                maneuver,
-                container.drive(),
-                container.poseState(),
-                container.navigationGrid(),
-                container.now()));
+    var response =
+        new DriveResponse(
+            maneuver,
+            container.drive(),
+            container.poseState(),
+            container.navigationGrid()::isPracticeSegmentFree,
+            container.now());
+    Scheduler.getDefault().schedule(response);
   }
 
   @Utility(name = STEER, group = "Response")

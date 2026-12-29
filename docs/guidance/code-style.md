@@ -53,17 +53,30 @@ Java 源目录和包目录用小写，如 `robotstate`、`pathplanning`。公开
 
 先让读者看到对外行为，再展开私有细节。命令按开始、每周期、完成或取消来读。方法里把同一步的计算放在一起，用空行隔开不同阶段。长公式或分支挡住主流程时，把能独立说清的步骤提成方法。只有一行转发、名字又没增加信息时，优先直接调用。
 
-[AutoFactoryTest](../../src/test/java/frc/robot/opmode/auto/AutoFactoryTest.java) 的两段自动示例在等电梯后检查返程条件。
+[单点](../../src/main/java/frc/robot/commands/drive/PathfindToPose.java)和[多点](../../src/main/java/frc/robot/commands/drive/PathfindThroughPoses.java)都要等轨迹。在[共用的等待循环](../../src/main/java/frc/robot/commands/drive/DriveCommands.java)里，先停车让出调度，再检查是否允许继续。`advancePlanning` 可能接门、提交下一次搜索或建轨。只有拿到 `TrajectorySegment` 才能开始跟随。
 
 ```java
-if (!pose.healthy() || !action.ready()) {
-  return;
-}
+while (true) {
+  drive.stop();
+  cycle.yield();
 
-continuation = factory.next(next, frozen, first.endPose());
+  if (!canContinue.getAsBoolean()) {
+    return null;
+  }
+
+  var result = planner.advancePlanning(state.getPose(), state.getVelocity());
+
+  if (result instanceof TrajectorySegment trajectory) {
+    return trajectory;
+  }
+  if (result == PlanningStatus.FAILED) {
+    recordExit("FAULT");
+    return null;
+  }
+}
 ```
 
-先看出哪两种情况不能返程，再读返程从哪里开始。请求被替换、离开目标等细节由 `Action` 判断。若自动程序也逐项重写这些条件，下一次修改就容易漏掉一处。
+生命周期可以重复写明。决定能不能继续的规则应有明确归属。两条命令都用 [MotionChecks](../../src/main/java/frc/robot/pathplanning/execution/MotionChecks.java) 核对等待时限、实际移动和参考线。接管看单点命令，过门通知看多点命令。
 
 ### 让失败和副作用看得见
 
@@ -75,6 +88,9 @@ continuation = factory.next(next, frozen, first.endPose());
 
 ## 格式与 lint
 
+- `if`、`else`、`for`、`while` 和 `do` 的语句体都用花括号。即使只有一句 `return` 或 `continue`，也另起一行写在块里。
+- 局部变量声明和紧随其后的判断、循环之间空一行。换到下一步操作时空一行，说明这一步的注释跟着下方代码。同组检查、连续公式和同一结果的断言放在一起。
+
 Java 用 Spotless 和 Google Java Format，统一两空格缩进、LF。IDE 使用 `config/format/java-google-style.xml` 中的 GoogleStyle。Python CLI 包装按 `pyproject.toml` 使用 Ruff。
 
 ```sh
@@ -82,6 +98,6 @@ Java 用 Spotless 和 Google Java Format，统一两空格缩进、LF。IDE 使�
 ./gradlew spotlessCheck
 ```
 
-标准 `build` 包含 Spotless 和普通功能测试。格式化处理排版，职责、命名、分块和注释在读代码时检查，不追加自建扫描器。
+标准 `build` 包含 Spotless 和普通功能测试。当前格式器不会补齐花括号，也不能判断步骤边界。读代码时一并检查分段、职责、命名和注释，不追加自建扫描器。
 
 参考 [WPILib Java 格式化指南](https://docs.wpilib.org/en/stable/docs/software/advanced-gradlerio/code-formatting.html)和 [WPILib Java Style Guide](https://github.com/wpilibsuite/styleguide/blob/main/javaguide.html)。中文注释、方法职责和三目使用限制是本项目的约定。

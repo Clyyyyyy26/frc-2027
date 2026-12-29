@@ -63,7 +63,7 @@ public void robotPeriodic() {
 
 ## 3. 线程与所有权
 
-动态寻路仅在 SIM 中使用 PathPlanner 自带的一个 `LocalADStar` 搜索线程。线程只按栅格搜索，主线程在调度前读取并记录新候选，命令在主线程验证路径、生成轨迹并发令。实车不启动搜索，REPLAY 从日志恢复原始地图与候选。
+实车和 SIM 在地图校验通过后，每进程共用一个 PathPlanner `LocalADStar` 搜索线程。主线程在 `drive.publishState()` 之后调用 `planner.readPathInputs()`，记录候选，调度阶段才校验、建轨和跟随。REPLAY 从日志恢复原始地图、编辑点、候选和反馈，不启动搜索。
 
 ### 采样与仿真
 
@@ -100,9 +100,11 @@ REAL/SIM 每台电机用一个 `TalonFXPower` 采集电气读数、检测复位�
 
 ### 位姿与设备配置
 
-每个 Drive 拥有自己的 generator 状态、IO 和位姿估计器 `DrivePoseEstimator`；Vision 把同一批曝光时刻相同的合格帧一起交给 Drive。估计器先由 `FieldPoseConfirmation` 检查整组能否确认场地位姿，再执行禁用初始化或逐相机融合。`PoseState` 由 `RobotContainer` 创建，常规周期在视觉融合后接收 `Drive` 发布的 `DriveStateSnapshot`（位姿、速度、最新采样时刻、健康与精确标志、纯里程计位姿、质量），保存最新一份，提供读取和预测，并把位姿的状态日志记录在 `RobotState/Pose/*`；融合过程的诊断日志留在 `Drive/*`。当命令调用 `Drive.resetPose` 时，Drive 会立即再发布一次，使后续读取看到重置后的值。`PoseState` 不占用资源，不读硬件，只在主线程访问。每个命令拥有自己的计时/控制状态；profile 只包含不可变数据，不保存设备或共享 PID。
+底盘独占 generator、IO 和 `DrivePoseEstimator`。里程计按采样时刻写入一份位姿历史，单标签解算从同一份历史取航向。Vision 按曝光时间分组，`FieldPoseConfirmation` 先核对组内证据，估计器再做禁用初始化或逐相机融合。
 
-CTRE A/B 生成常量分别是对应实车硬件参数的唯一来源；生成链只有一种官方输入：底盘身份（`swerve.json`/`swerve-b.json` → `TunerConstants6766`/`TunerConstants12429`，A/B 同型，B 复用 A 同型基线非 B 实测）。DriveConfig 将其中的轮径、传动、速度和轮组位置投影为普通控制数据，供 PathPlanner 与 SIM 模型使用；行走轮/方位增益写在 `TunerConstants` 的 `driveGains`/`steerGains`，由 native `SwerveModule` 构造时读取四轮常量中的增益并应用，不在真实 IO 追加第二次 apply。SIM 从 CombatA 派生轮组参数，REPLAY 使用空 IO 不创建设备。Choreo 模型和轨迹由官方应用维护，没有项目自定义模型文件或求解脚本。
+融合结束后 `Drive.publishState()` 将 `poseEstimator.current()` 交给 `PoseState.accept`。重置位姿也立即发布。`PoseState.Snapshot` 同时保存融合位姿、纯里程计位姿、速度、采样时刻、健康、精定位许可和质量。`PoseState` 在主线程提供读取和预测，日志在 `RobotState/Pose/*`，融合诊断在 `Drive/*`。各命令独立持有计时和控制状态。
+
+CTRE A/B 生成常量分别是对应实车硬件参数的唯一来源；生成链只有一种官方输入：底盘身份（`swerve.json`/`swerve-b.json` → `TunerConstants6766`/`TunerConstants12429`，A/B 同型，B 复用 A 同型基线非 B 实测）。DriveConfig 将其中的轮径、传动、速度和轮组位置投影为普通控制数据，供 PathPlanner 与 SIM 模型使用；行走轮/方位增益写在 `TunerConstants` 的 `driveGains`/`steerGains`，由 native `SwerveModule` 构造时读取四轮常量中的增益并应用，不在真实 IO 追加第二次 apply。SIM 从 CombatA 派生轮组参数，REPLAY 使用空 IO 不创建设备。Choreo 编辑点由官方应用维护。
 
 ### 显示状态
 
@@ -112,11 +114,20 @@ CTRE A/B 生成常量分别是对应实车硬件参数的唯一来源；生成�
 
 ### 输入绑定与灯效
 
-`RobotContainer` 构造时调用 [ControlBindings.install](src/main/java/frc/robot/controls/ControlBindings.java)，安装默认驾驶和全局按钮绑定。`DriverControls` 对已记录的按键仲裁一次。对位命令启动时按已知联盟冻结目标，未知联盟时停车。`AutoFactory` 持有轨迹缓存，在禁用期间按选中的路线预览。
+`RobotContainer` 构造时调用 [ControlBindings.install](src/main/java/frc/robot/controls/ControlBindings.java)，安装默认驾驶和全局按钮绑定。`DriverControls` 对已记录的按键仲裁一次。对位命令启动时按已知联盟冻结目标，未知联盟时停车。
 
-`DirectDriveToPose`、`AssistDriveAlongLine` 和 `PathfindToPose` 每拍调用 [DriveCommands.applyMotion](src/main/java/frc/robot/commands/drive/DriveCommands.java)。它读定位和输入，确定目标，求出允许发送的场地速度，转为车体速度交给 Drive，最后更新结果。直接对位发出速度后才判到位或超时。沿线辅助先查接管和超时，再用驾驶员进退后的剩余速度修正侧偏。寻路在发速度前检查碰撞、过门和动作结果。各命令仍负责等待、停车和交还。
+`DirectDriveToPose` 与 `AssistDriveAlongLine` 共用 [DriveCommands](src/main/java/frc/robot/commands/drive/DriveCommands.java) 的到位容差和持稳计时。两者都先查接管和超时。沿线辅助用驾驶员进退后的剩余速度修正侧偏。
 
-桌面另有一条[动态寻路入口](src/main/java/frc/robot/pathplanning/AGENTS.md#动态寻路)。自动 `practice-pathfind`、`practice-three-post` 和手动 Back 共用 `PathfindToPose`，在当前场地从 `PoseState` 取本次起点。`FieldAssembly` 核对部署图。`AutoFactory` 从 `pathplanning/pathloader/ChoreoPathLoader` 取编辑点，`RoutePlanner` 按序预检整条路径，仅在明确停车处分段定时。`GatedTrajectoryFollower` 检查经过方向以外的位姿和稳定门，`PathfindToPose` 核对过门方向并触发动作，Drive 始终掌握最终轮力。寻路不改变场地基准。
+### 实时寻路
+
+`RobotContainer.create` 把底盘能力和地图交给 [RoutePlanner](src/main/java/frc/robot/pathplanning/planner/RoutePlanner.java)。[单点 Auto](src/main/java/frc/robot/opmode/auto/PracticeNavigateToGoalOpMode.java) 和 Back 直接使用 [FieldConstants.GOAL](src/main/java/frc/robot/field/FieldConstants.java)。两项 Auto 选用蓝方练习站条件，Back 要求蓝方。[三桩 Auto](src/main/java/frc/robot/opmode/auto/PracticeThreePostOpMode.java) 构造时读取 Choreo 门序。地图布有软桩时，再用桩位与前后门推导绕桩切向，限制通过区域。通用库依赖地图查询接口和机器人传入的数值。
+
+近点对位由 [ControlBindings](src/main/java/frc/robot/controls/ControlBindings.java) 直接选 [DirectDriveToPose](src/main/java/frc/robot/commands/drive/DirectDriveToPose.java)，只在已确认净空处使用。需要绕障时，调用方选择以下流程。
+
+1. 两个练习 Auto 直接继承 [RobotOpMode](src/main/java/frc/robot/opmode/RobotOpMode.java)。选中时预览，启动时先调度根图，再按任务调度 [PathfindToPose](src/main/java/frc/robot/commands/drive/PathfindToPose.java) 或 [PathfindThroughPoses](src/main/java/frc/robot/commands/drive/PathfindThroughPoses.java)，关闭时清预览。命令取当拍实测，不重置定位。预览只显示任务。启动时在 [MotionChecks](src/main/java/frc/robot/pathplanning/execution/MotionChecks.java) 核对起点、全部过程点和终点。任何点不通都直接退出停车。三种命令都由位姿控制器在每趟出发时读取同一组原生 Tunable，记录一次，供同版回放。
+2. [RoutePlanner.startPathSearch](src/main/java/frc/robot/pathplanning/planner/RoutePlanner.java) 接收 `Pose2d` 或带方向、约束的有序点。单点和每一道门都提交给 GridSearch。LocalADStar 在后台搜索。[DriveCommands.awaitTrajectory](src/main/java/frc/robot/commands/drive/DriveCommands.java) 停车并让出调度，每次恢复先检查本车状态，再调用 `advancePlanning`。单点验形后当拍交付 `TrajectorySegment`。多点每拍最多接一门，接到终点的下一拍一次生成全程轨迹。
+3. [GatedTrajectoryFollower.step](src/main/java/frc/robot/pathplanning/follower/GatedTrajectoryFollower.java) 推进相位、采样和判门。[PoseController](src/main/java/frc/robot/pathplanning/follower/PoseController.java) 用原生 `PPHolonomicDriveController` 计算位姿反馈和前馈，在场地坐标系中限制加速度。近点使用零前馈的静止参考，单点和多点使用轨迹采样。命令用同一拍结果查通行、跟偏和方向，再将通过的门号通知 OpMode。只有还要运动时才转车体系发速。Drive 负责离散化与最终轮力。
+4. 每趟命令只在终点停稳。需要停车等机构时，由 OpMode 的协程串联两趟命令，核实第一趟成功和机构就绪后再启动第二趟。正常、故障与取消都经 `onExit` 停车。具体限制见[寻路规则](src/main/java/frc/robot/pathplanning/AGENTS.md)。
 
 驾驶视角、自动与常驻灯效从 `RobotContainer.alliance()` 读取框架的 `MatchState.getAlliance()`，未知时保留空值。回放由框架恢复 `DriverStation/AllianceStation`，`DriverIO` 不重复记录。
 
@@ -132,12 +143,12 @@ CTRE A/B 生成常量分别是对应实车硬件参数的唯一来源；生成�
 
 实车按队号落到 COMBAT_A/B（未知默认 A，实车代号直接创建硬件）；SIM 与 REPLAY 用 CombatA 配置。A/B 同型，B 复用 A 同型基线（非 B 实测）。回放走 AdvantageKit 原生（`LogFileUtil` + `WPILOGReader`），不自建身份恢复。
 
-视觉质量不足可降级至里程计驾驶；精确到点需要 `poseState.precise()`。传感器过期、设备重启或断连时退出辅助并停车。轨迹结果区分 `RUNNING / SUCCESS / TIMEOUT / CANCELLED / FAULT / UNKNOWN_ALLIANCE`，进度满格不表示成功。[固定训练](src/main/java/frc/robot/opmode/utility/CourseOpModes.java) 用 Choreo 的通过门和停车门。多段组合遵守[停车交接](src/main/java/frc/robot/pathplanning/AGENTS.md#停车交接)。首段 `first` 重置，续段 `next` 核对衔接。每段都要检查调度结果和本段是否成功。根图独占机构动作的调度。
+视觉质量不足时可用里程计驾驶，精确到点要求 `poseState.precise()`。传感器过期、设备重启或断连时退出辅助并停车。寻路退出看 `Pathfinding/Result`、`Stage` 和同拍的 `Scheduler/Events`。`coroutine.await(command).successful()` 只表示调度成功，依赖到点的下一步还要等实际过门通知。门动作通过已有根图请求，参考[停车交接](src/main/java/frc/robot/pathplanning/AGENTS.md#停车交接)。
 
 是否允许跟随、是否允许提交机构动作和能否继续下一段分别判断。驾驶端可只订阅异常列表和当前阻塞原因。
 
-[Robot](src/main/java/frc/robot/Robot.java) 在启动时按完整练习场和试调资格筛选原生菜单。完整练习场的桌面 Auto 有单目标和六圈三桩，短程和年度场地只提供单目标。固定训练在 Utility，启动时再检查场地。回放从同版开局输入恢复菜单，按模式和名称识别选项。手动平移使用联盟视角的场地坐标，车头、Start 和 LB 不改变参考。
+[Robot](src/main/java/frc/robot/Robot.java) 沿用 WPILib 原生注解扫描菜单。练习入口以 `Practice` 开头，正式赛题入口以 `Real` 开头。每张地图都发布单点和三桩，回放按原生模式与选项 ID 识别。菜单决定选哪一项，当前地图决定能否通过。手动平移使用联盟视角的场地坐标，车头、Start 和 LB 不改变参考。
 
-Logger 启动后，[FieldAssembly](src/main/java/frc/robot/field/FieldAssembly.java) 记录或恢复 `Field/Schema`、`Field/LayoutId`。普通场地写版本 2，短程写版本 3 和 `Field/Course=pathfind-short`。缺项、未知版本或配置冲突会报错。构建默认使用[训练场](src/main/navigation/field.properties)。[实车包](src/main/deploy/README.md)保留四个标准训练工具，桌面物理库、设备服务、动态 Auto、响应试验只在桌面运行。
+Logger 启动后，[FieldAssembly](src/main/java/frc/robot/field/FieldAssembly.java) 记录或恢复 `Field/World`、`Field/LayoutId` 与完整的 `Field/Definition`。实车和仿真共用同一个构建选择。回放按同版源记录恢复布局与地图。构建默认使用[训练场](src/main/navigation/field.properties)。[实车包](src/main/deploy/README.md)提供寻路、三项响应和其他独立调车工具。物理模拟与模拟设备服务只在 SIM 加载。
 
 新增机构按 [模块模板](docs/reference/module-template.md) 接入，不改底盘资源边界。2027 得分目标、Tag 停车偏移和寻路将在正式场地发布后设计。

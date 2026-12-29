@@ -1,25 +1,44 @@
-// 蓝方动态寻路只在桌面注册。禁用时展示目标与就绪条件，使能才按当拍估计规划。
-// 上层根图和模式取消沿用原生生命周期，不持有独立调度器。
+// 选中时预览当季停车点，启动后从实际位置规划。
+// 练习任务仅在蓝方且未接入 FMS 时运行。
 package frc.robot.opmode.auto;
 
 import frc.robot.Robot;
 import frc.robot.commands.drive.PathfindToPose;
+import frc.robot.field.FieldConstants;
 import frc.robot.opmode.RobotOpMode;
+import java.util.function.BooleanSupplier;
 import org.wpilib.command3.Scheduler;
+import org.wpilib.driverstation.Alliance;
+import org.wpilib.driverstation.RobotState;
 import org.wpilib.opmode.Autonomous;
 
-@Autonomous(name = PathfindToPose.AUTO_NAME)
+@Autonomous(name = PracticeNavigateToGoalOpMode.NAME)
 public final class PracticeNavigateToGoalOpMode extends RobotOpMode {
+  public static final String NAME = "practice-pathfind";
+
   private final PathfindToPose command;
 
   public PracticeNavigateToGoalOpMode(Robot robot) {
     super(robot);
-    command = container.autoFactory().pathfind();
+    BooleanSupplier canRunPractice =
+        () -> container.alliance().orElse(null) == Alliance.BLUE && !RobotState.isFMSAttached();
+
+    command =
+        new PathfindToPose(
+            container.drive(),
+            container.poseState(),
+            container.now(),
+            container.planner(),
+            NAME,
+            "AUTONOMOUS",
+            FieldConstants.GOAL,
+            canRunPractice,
+            () -> false);
   }
 
   @Override
   public void disabledPeriodic() {
-    command.preview();
+    command.log.recordPreview();
   }
 
   @Override
@@ -30,6 +49,6 @@ public final class PracticeNavigateToGoalOpMode extends RobotOpMode {
 
   @Override
   public void close() {
-    command.clearPreview();
+    command.log.clearPreview();
   }
 }

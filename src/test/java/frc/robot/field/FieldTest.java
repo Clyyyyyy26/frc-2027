@@ -4,10 +4,8 @@ package frc.robot.field;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-import choreo.trajectory.SwerveSample;
-import choreo.trajectory.Trajectory;
 import choreo.util.ChoreoAllianceFlipUtil;
-import java.util.ArrayList;
+import frc.robot.pathplanning.input.NavigationGrid;
 import java.util.List;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -20,66 +18,32 @@ class FieldTest {
   void segmentDistanceClampsProjectionAndHandlesMillimeterSegments() {
     var start = new Translation2d(0, 0);
     var end = new Translation2d(2, 0);
-    assertEquals(1, FieldGeometry.distanceToSegment(new Translation2d(1, 1), start, end), 1e-12);
-    assertEquals(1, FieldGeometry.distanceToSegment(new Translation2d(3, 0), start, end), 1e-12);
+
+    assertEquals(1, NavigationGrid.distanceToSegment(new Translation2d(1, 1), start, end), 1e-12);
+    assertEquals(1, NavigationGrid.distanceToSegment(new Translation2d(3, 0), start, end), 1e-12);
+
     var point = new Translation2d(1, 0);
-    assertEquals(1, FieldGeometry.distanceToSegment(point, start, start), 1e-12);
+
+    assertEquals(1, NavigationGrid.distanceToSegment(point, start, start), 1e-12);
     assertEquals(
-        1, FieldGeometry.distanceToSegment(point, start, new Translation2d(.001, 0)), 1e-12);
+        1, NavigationGrid.distanceToSegment(point, start, new Translation2d(.001, 0)), 1e-12);
     assertEquals(
-        .998, FieldGeometry.distanceToSegment(point, start, new Translation2d(.002, 0)), 1e-12);
+        .998, NavigationGrid.distanceToSegment(point, start, new Translation2d(.002, 0)), 1e-12);
   }
 
   @Test
   void alignmentPoseMovesToRedSideAndBack() {
     try (var layout = NavigationFixture.practiceLayout()) {
       var blue = layout.alignmentPose().orElseThrow();
+
       assertEquals(new Pose2d(3, 3, Rotation2d.ZERO), blue);
       assertEquals(.60, layout.approachMeters());
+
       var red = FieldTransforms.forAlliance(blue, true);
+
       assertRotatedAboutFieldCenter(blue, red, ChoreoAllianceFlipUtil.getFlipper());
       assertEquals(blue, FieldTransforms.forAlliance(red, true));
     }
-  }
-
-  @Test
-  void redTrajectoryRotatesAboutFieldCenter() {
-    var flipper = ChoreoAllianceFlipUtil.getFlipper();
-    var blue = turningTrajectory();
-    var red = FieldTransforms.forAlliance(blue, true);
-    assertEquals(blue, FieldTransforms.forAlliance(blue, false));
-    assertEquals(blue.samples().size(), red.samples().size());
-    for (int i = 0; i < blue.samples().size(); i++) {
-      var blueSample = blue.samples().get(i);
-      var redSample = red.samples().get(i);
-      assertRotatedAboutFieldCenter(blueSample.getPose(), redSample.getPose(), flipper);
-      // 旋转保持转弯方向，只有平动速度反向；左右镜像会让转弯方向也反过来。
-      assertEquals(-blueSample.vx, redSample.vx, 1e-9);
-      assertEquals(-blueSample.vy, redSample.vy, 1e-9);
-      assertEquals(blueSample.omega, redSample.omega, 1e-9);
-    }
-  }
-
-  // 带横向速度和持续左转的采样序列，用来区分旋转与左右镜像。
-  private static Trajectory<SwerveSample> turningTrajectory() {
-    var samples = new ArrayList<SwerveSample>();
-    for (int i = 0; i <= 20; i++) {
-      samples.add(
-          new SwerveSample(
-              i * 0.1,
-              1 + 0.05 * i,
-              2 + 0.03 * i,
-              0.02 * i,
-              0.5,
-              0.3,
-              0.4,
-              0,
-              0,
-              0,
-              new double[4],
-              new double[4]));
-    }
-    return new Trajectory<>("test", samples, List.of(0), List.of());
   }
 
   // 换边即绕场心旋转 180°：位置关于场心对称，朝向相差 180°。
@@ -87,6 +51,7 @@ class FieldTest {
       Pose2d blue, Pose2d red, ChoreoAllianceFlipUtil.Flipper flipper) {
     assertEquals(flipper.getFieldLength(), blue.getX() + red.getX(), 1e-9);
     assertEquals(flipper.getFieldWidth(), blue.getY() + red.getY(), 1e-9);
+
     double headingChange = Math.abs(blue.getRotation().minus(red.getRotation()).getRadians());
     assertEquals(Math.PI, headingChange, 1e-9);
   }
@@ -103,6 +68,7 @@ class FieldTest {
         var start =
             new Pose2d(goal.getX() - heading.getCos(), goal.getY() - heading.getSin(), heading);
         var approach = FieldTransforms.firstTarget(start, goal, .6);
+
         assertEquals(-.6, approach.relativeTo(goal).getX(), 1e-9);
         assertEquals(0, approach.relativeTo(goal).getY(), 1e-9);
         assertEquals(goal, FieldTransforms.firstTarget(start, goal, 0));

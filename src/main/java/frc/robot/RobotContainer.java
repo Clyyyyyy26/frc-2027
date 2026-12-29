@@ -1,5 +1,5 @@
-// 纯组合根：生产入口按运行模式调用各模块的 Assembly，再用唯一的构造器连接依赖、安装绑定与自动工厂。
-// 灯效语义效果归 Lights，绑定归 ControlBindings，自动归 AutoFactory，上层流程归 Superstructure。
+// 纯组合根：生产入口按运行模式调用各模块的 Assembly，再用唯一的构造器连接依赖、安装绑定与寻路入口。
+// 灯效语义效果归 Lights，绑定归 ControlBindings，寻路由各命令调度，上层流程归 Superstructure。
 // 全局状态（PoseState、GamePieceState）在此创建，PoseState 先于底盘装配；联盟与时间由容器统一暴露入口。
 package frc.robot;
 
@@ -8,11 +8,12 @@ import frc.robot.controls.ControlBindings;
 import frc.robot.controls.ControlsAssembly;
 import frc.robot.controls.DriverControls;
 import frc.robot.field.FieldAssembly;
-import frc.robot.field.FieldAssembly.Grid;
+import frc.robot.field.FieldGrid;
 import frc.robot.lib.hardware.ctre.TalonFXLimitWriter;
-import frc.robot.opmode.auto.AutoFactory;
-import frc.robot.opmode.utility.CourseTuning;
-import frc.robot.pathplanning.RoutePlanner;
+import frc.robot.pathplanning.follower.GatedTrajectoryFollower;
+import frc.robot.pathplanning.follower.PoseController;
+import frc.robot.pathplanning.input.TrajectoryConfig;
+import frc.robot.pathplanning.planner.RoutePlanner;
 import frc.robot.robotstate.GamePieceState;
 import frc.robot.robotstate.HealthState;
 import frc.robot.robotstate.PoseState;
@@ -49,7 +50,7 @@ import org.wpilib.fields.Field;
 import org.wpilib.system.Timer;
 
 /**
- * 纯组合根：生产入口按运行模式装配模块，唯一的构造器负责连接依赖、安装绑定与自动；周期入口与关闭协调在此。
+ * 纯组合根：生产入口按运行模式装配模块，唯一的构造器负责连接依赖、安装绑定与寻路入口；周期入口与关闭协调在此。
  *
  * <p>生产和测试走同一个构造器，连接逻辑只有一份。两者的差别只在模块用什么 IO 创建：生产由各模块的 Assembly 按运行模式选择，测试用替身 IO。
  */
@@ -74,8 +75,11 @@ public final class RobotContainer implements AutoCloseable {
 
   static SimHardware loadSimHardware() {
     var services = ServiceLoader.load(SimHardware.class).stream().toList();
-    if (services.size() != 1)
+
+    if (services.size() != 1) {
       throw new IllegalStateException("SIM 需要唯一的设备接线，实际找到 " + services.size());
+    }
+
     return services.getFirst().get();
   }
 
@@ -85,6 +89,7 @@ public final class RobotContainer implements AutoCloseable {
       DriverControls controls,
       Vision vision,
       FieldAssembly layout,
+      FieldGrid grid,
       RoutePlanner planner,
       Elevator elevator,
       Lights lights,
@@ -95,6 +100,7 @@ public final class RobotContainer implements AutoCloseable {
 
   private final PoseState poseState;
   private final HealthState healthState;
+
   private final Drive drive;
   private final PowerManager power;
   private final TalonFXLimitWriter limitWriter;
@@ -106,12 +112,12 @@ public final class RobotContainer implements AutoCloseable {
   private final Lights lights;
   private final Superstructure superstructure;
   private final RobotComponentState robotComponentState;
-  private final AutoFactory autoFactory;
-  private final CourseTuning courseTuning;
+
   private final RoutePlanner planner;
+  private final FieldGrid grid;
   private final GamePieceState gamePieceState;
 
-  /** 唯一的构造器：连接各模块的依赖，安装常驻灯效、绑定与自动工厂。 */
+  /** 唯一的构造器：连接各模块的依赖，安装常驻灯效、绑定与寻路入口。 */
   public RobotContainer(PoseState poseState, Modules modules) {
     this.poseState = poseState;
     this.drive = modules.drive();
@@ -122,6 +128,7 @@ public final class RobotContainer implements AutoCloseable {
     this.hardware = modules.hardware();
     this.elevator = modules.elevator();
     this.lights = modules.lights();
+
     this.superstructure = new Superstructure(elevator);
     this.power =
         new PowerManager(
@@ -130,6 +137,7 @@ public final class RobotContainer implements AutoCloseable {
             modules.powerState(),
             superstructure::powerIntent,
             List.of(drive::powerUsage, elevator::powerUsage));
+
     this.healthState =
         new HealthState(
             poseState,
@@ -138,16 +146,16 @@ public final class RobotContainer implements AutoCloseable {
             () -> RobotState.isTeleopEnabled() && !controls.connected(),
             List.of(drive::limitReadIssues, elevator::limitReadIssues));
     this.robotComponentState = new RobotComponentState(elevator::positionMeters);
+
     // 机构道具来源在此装配。
     this.gamePieceState = new GamePieceState(poseState, List.of());
-    // 为自动和灯效提供联盟状态。
-    this.planner = modules.planner();
+
+    grid = modules.grid();
+    planner = modules.planner();
+    PoseController.publishTunables();
+
     lights.installPersistent(this::alliance, poseState::healthy, poseState::precise);
-    ControlBindings.install(
-        controls, this::alliance, field, drive, poseState, lights, superstructure, planner, now());
-    this.autoFactory =
-        new AutoFactory(drive, poseState, this::alliance, now(), modules.layout(), planner);
-    courseTuning = new CourseTuning(Constants.MODE, modules.layout());
+    ControlBindings.install(this, field);
   }
 
   /** 生产装配：按运行模式调用各模块的 Assembly，再交给构造器连接。 */
@@ -162,30 +170,36 @@ public final class RobotContainer implements AutoCloseable {
     var poseState = new PoseState(Timer::getTimestamp);
     var powerState = new PowerState();
     TalonFXLimitWriter limitWriter = null;
+
     if (mode != Mode.REPLAY) {
       limitWriter = new TalonFXLimitWriter();
     }
+
     Drive drive = null;
     Vision vision = null;
     Lights lights = null;
     Elevator elevator = null;
     PowerIO power = null;
     SimHardware hardware = null;
+
     try {
       var chassis =
           DriveAssembly.create(
               mode, driveConfig, Timer::getTimestamp, poseState, powerState, limitWriter);
       drive = chassis.drive();
+
       var cameras =
           VisionAssembly.create(mode, visionConfig, layout.field(), drive, Timer::getTimestamp);
       vision = cameras.vision();
       lights = LightsAssembly.create(mode, lightsConfig, Timer::getTimestamp).lights();
       var controls = ControlsAssembly.create(mode, ALLIANCE);
+
       var lift =
           ElevatorAssembly.create(
               mode, elevatorConfig, RobotState::isEnabled, powerState, limitWriter);
       elevator = lift.elevator();
       power = PowerAssembly.createIO(mode);
+
       if (mode == Mode.SIM) {
         hardware = loadSimHardware();
         hardware.connect(
@@ -195,6 +209,21 @@ public final class RobotContainer implements AutoCloseable {
             PowerAssembly.simulatedAddress(),
             layout.field());
       }
+
+      var grid = layout.loadGrid(mode);
+      var model = drive.driveModel();
+      var config =
+          TrajectoryConfig.fromDriveLimits(
+              Drive.robotConfig(model),
+              model.maxVelocity(),
+              model.maxOmega(),
+              model.maxSteerRate());
+      var planner = RoutePlanner.create(grid, config, mode == Mode.REPLAY);
+
+      if (grid.ready() && mode != Mode.REPLAY) {
+        GatedTrajectoryFollower.warmUp(planner, Constants.LOOP_PERIOD_SECONDS);
+      }
+
       return new RobotContainer(
           poseState,
           new Modules(
@@ -202,7 +231,8 @@ public final class RobotContainer implements AutoCloseable {
               controls,
               vision,
               layout,
-              RoutePlanner.create(mode, layout, drive),
+              grid,
+              planner,
               elevator,
               lights,
               power,
@@ -236,8 +266,8 @@ public final class RobotContainer implements AutoCloseable {
     return field.field();
   }
 
-  public Grid navigationGrid() {
-    return planner.map();
+  public FieldGrid navigationGrid() {
+    return grid;
   }
 
   public Drive drive() {
@@ -264,13 +294,8 @@ public final class RobotContainer implements AutoCloseable {
     return superstructure;
   }
 
-  /** 自动工厂：OpMode 与测试经此取命令与预览。 */
-  public AutoFactory autoFactory() {
-    return autoFactory;
-  }
-
-  public CourseTuning courseTuning() {
-    return courseTuning;
+  public RoutePlanner planner() {
+    return planner;
   }
 
   /** 提供系统时钟。 */
@@ -285,25 +310,31 @@ public final class RobotContainer implements AutoCloseable {
 
   /** 固定顺序独立于调度器，保证输入先于调度。 */
   public void beforeScheduler() {
-    if (hardware != null) hardware.beforeInputs();
+    if (hardware != null) {
+      hardware.beforeInputs();
+    }
+
     controls.update();
     elevator.readInputs();
+
     // 先更新里程计、再融合视觉：视觉按曝光时刻取历史位姿，需要本周期的轮组批次已在历史里。
     drive.readInputs();
     vision.updateInputs();
+
     // 本周期的里程计和视觉融合都已完成，发布一次状态；调度和输出阶段读到的都是这一份。
     drive.publishState();
-    courseTuning.readInputs(autoFactory, alliance(), poseState, Timer.getTimestamp());
-    planner.readInputs();
+    planner.readPathInputs();
     power.readInputs();
     lights.readInputs();
     drive.stopIfUnhealthy();
   }
 
   public void afterScheduler() {
+    // 调度器可能刚切换电梯动作。合并最新需求与本拍保护结果，让底盘和电梯按同一档位限流。
     power.publishState();
     drive.writeOutputs();
     elevator.writeOutputs();
+
     // 持久灯效续租在 Lights.render 内部完成；机器人组件和道具状态在末端更新。
     lights.render();
     robotComponentState.update();
@@ -326,12 +357,13 @@ public final class RobotContainer implements AutoCloseable {
         lights;
         vision;
         limitWriter;
-        hardware;
-        courseTuning) {
+        hardware) {
       planner.cancel();
       var scheduler = Scheduler.getDefault();
       scheduler.getRunningCommandsFor(drive).forEach(scheduler::cancel);
       scheduler.getRunningCommandsFor(elevator).forEach(scheduler::cancel);
+    } finally {
+      PoseController.removeTunables();
     }
   }
 }

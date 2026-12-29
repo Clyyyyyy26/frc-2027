@@ -2,8 +2,6 @@
 // 命令冻结目标时只转换一次，定位坐标不会随联盟改变。
 package frc.robot.field;
 
-import choreo.trajectory.SwerveSample;
-import choreo.trajectory.Trajectory;
 import choreo.util.ChoreoAllianceFlipUtil;
 import org.wpilib.math.geometry.Pose2d;
 import org.wpilib.math.geometry.Rotation2d;
@@ -18,21 +16,15 @@ public final class FieldTransforms {
     if (distance <= 0 || current.relativeTo(goal).getX() >= -distance) {
       return goal;
     }
-    return goal.transformBy(new Transform2d(-distance, 0, Rotation2d.ZERO));
-  }
 
-  /** 红方轨迹与红方位姿都是蓝方版本换边到红方的结果。 */
-  public static Trajectory<SwerveSample> forAlliance(Trajectory<SwerveSample> blue, boolean red) {
-    if (red) {
-      return blue.flipped();
-    }
-    return blue;
+    return goal.transformBy(new Transform2d(-distance, 0, Rotation2d.ZERO));
   }
 
   public static Pose2d forAlliance(Pose2d blue, boolean red) {
     if (red) {
       return ChoreoAllianceFlipUtil.flip(blue);
     }
+
     return blue;
   }
 }

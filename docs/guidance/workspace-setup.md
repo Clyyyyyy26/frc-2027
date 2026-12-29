@@ -329,7 +329,7 @@ $AGENT_VENV/bin/python -I /path/to/read_nt.py
 | 子命令 | 用途 | 示例 |
 | --- | --- | --- |
 | `fields` | 列出字段、类型、样本数和日志的起止时间 | `fields LOG --match Auto` |
-| `values` | 把字段按时间合成一张表，加 `--out` 导出 CSV | `values LOG --field /RealOutputs/Auto/Result --out result.csv` |
+| `values` | 把字段按时间合成一张表，加 `--out` 导出 CSV | `values LOG --field /RealOutputs/Pathfinding/Result --out result.csv` |
 | `stats` | 数值的分布，或各状态持续的时长 | `stats LOG --field /RealOutputs/Drive/Request` |
 | `where` | 找出满足条件的时段 | `where LOG --cond "/DriverStation/Enabled == true"` |
 | `events` | 展开调度器的命令事件 | `events LOG` |
@@ -433,6 +433,6 @@ py -3 --version
 py -3 scripts\generate_swerve.py
 ```
 
-脚本自动下载官方 corvus；已有二进制时用 `--corvus` 加它的实际路径，带空格的路径加引号。制作路线用官方 Choreo 打开 `src/main/deploy/choreo/practice-v3-6766-a.chor`，调整模型、求解并导出 `.traj`，不能用自写脚本模拟生成。
+脚本自动下载官方 corvus；已有二进制时用 `--corvus` 加它的实际路径，带空格的路径加引号。制作路线用官方 Choreo 打开 `src/main/deploy/choreo/practice-v3-6766-a.chor`，调整模型，编辑 `practice-three-post.traj` 中的关键点和约束。运行时从当前位置生成参考。
 
 后续开发按 [Git 规范](git-workflow.md#spec-与分支的关系)准备任务工作区，按 [调研指南](research.md)使用参考源码。主克隆外的研究目录由所有 worktree 共用，构建和生成仍留在当前任务工作区。

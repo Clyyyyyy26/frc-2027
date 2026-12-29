@@ -14,12 +14,14 @@ import org.wpilib.system.Timer;
 
 public final class PowerLog {
   private static final String KEY = "Simulation/Battery/";
+
   private final Spec spec;
   private boolean active;
   private boolean validRun;
 
   public PowerLog(Spec spec, double initialCharge) {
     this.spec = spec;
+
     if (spec != null) {
       Logger.recordOutput(KEY + "CapacityAh", spec.capacityAh());
       Logger.recordOutput(KEY + "SeriesOhms", spec.seriesOhms());
@@ -27,6 +29,7 @@ public final class PowerLog {
       Logger.recordOutput(KEY + "RecoverySeconds", spec.recoverySeconds());
       Logger.recordOutput(KEY + "InitialCharge", initialCharge);
     }
+
     Logger.recordOutput(KEY + "InitialVolts", RobotController.getBatteryVoltage());
   }
 
@@ -35,27 +38,36 @@ public final class PowerLog {
     Logger.recordOutput(KEY + "WrittenAt", Timer.getMonotonicTimestamp());
     Logger.recordOutput(KEY + "BusVolts", RoboRioSim.getVInVoltage());
     Logger.recordOutput(KEY + "ControllerVolts", RobotController.getBatteryVoltage());
+
     // 每次设备结算都留下区间数据，即使两个连续的主循环之间结算了多次也能复算 Ah 和 Wh。
-    Logger.recordOutput(
-        KEY + "SampleTimes", frames.stream().mapToDouble(f -> f.bus().time()).toArray());
-    Logger.recordOutput(
-        KEY + "SampleAmps", frames.stream().mapToDouble(f -> f.bus().amps()).toArray());
-    Logger.recordOutput(
-        KEY + "SampleBeforeVolts",
-        frames.stream().mapToDouble(f -> f.bus().voltage().before()).toArray());
-    Logger.recordOutput(
-        KEY + "SampleVolts", frames.stream().mapToDouble(f -> f.bus().voltage().after()).toArray());
+    var times = frames.stream().mapToDouble(f -> f.bus().time()).toArray();
+    var amps = frames.stream().mapToDouble(f -> f.bus().amps()).toArray();
+    var before = frames.stream().mapToDouble(f -> f.bus().voltage().before()).toArray();
+    var after = frames.stream().mapToDouble(f -> f.bus().voltage().after()).toArray();
+    Logger.recordOutput(KEY + "SampleTimes", times);
+    Logger.recordOutput(KEY + "SampleAmps", amps);
+    Logger.recordOutput(KEY + "SampleBeforeVolts", before);
+    Logger.recordOutput(KEY + "SampleVolts", after);
     var supply = sample.voltage();
     boolean valid = last.valid() && frames.stream().allMatch(Frame::valid);
+
     Logger.recordOutput(KEY + "Time", sample.time());
     Logger.recordOutput(KEY + "Duration", sample.seconds());
     Logger.recordOutput(KEY + "Complete", sample.complete());
     Logger.recordOutput(KEY + "Clipped", last.clipped());
     Logger.recordOutput(KEY + "OutOfRange", last.exhausted());
+
     // 开启期间任一批缺测都应保留，不能只看主线程读到的最后一批。
     boolean enabled = RobotState.isEnabled();
-    if (enabled && !active) validRun = true;
-    if (enabled && !valid) validRun = false;
+
+    if (enabled && !active) {
+      validRun = true;
+    }
+
+    if (enabled && !valid) {
+      validRun = false;
+    }
+
     active = enabled;
     Logger.recordOutput(KEY + "Valid", valid);
     Logger.recordOutput(KEY + "RunValid", validRun);
@@ -64,6 +76,7 @@ public final class PowerLog {
     Logger.recordOutput(KEY + "TotalAmps", sample.amps());
     Logger.recordOutput(KEY + "AmpHours", sample.ampHours());
     Logger.recordOutput(KEY + "WattHours", sample.wattHours());
+
     if (last.state() != null) {
       var state = last.state();
       Logger.recordOutput(KEY + "Charge", state.charge());
@@ -71,6 +84,7 @@ public final class PowerLog {
       Logger.recordOutput(KEY + "SeriesDropVolts", state.amps() * spec.seriesOhms());
       Logger.recordOutput(KEY + "SlowDropVolts", state.slowDropVolts());
     }
+
     recordDevices(sample.devices());
   }
 
@@ -85,6 +99,7 @@ public final class PowerLog {
     var deliveredAt = new double[n];
     var ah = new double[n];
     var wh = new double[n];
+
     for (int i = 0; i < n; i++) {
       var r = devices.get(i);
       names[i] = r.name();
@@ -97,6 +112,7 @@ public final class PowerLog {
       ah[i] = r.ampHours();
       wh[i] = r.wattHours();
     }
+
     Logger.recordOutput(KEY + "Devices", names);
     Logger.recordOutput(KEY + "SignedAmps", signed);
     Logger.recordOutput(KEY + "DrawnAmps", drawn);

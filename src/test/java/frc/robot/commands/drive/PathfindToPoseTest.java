@@ -4,32 +4,29 @@ package frc.robot.commands.drive;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-import frc.robot.commands.drive.DriveCommands.Result;
-import frc.robot.commands.drive.PathfindToPose.Reason;
-import frc.robot.field.FieldAssembly;
-import frc.robot.field.NavigationFixture;
-import frc.robot.pathplanning.PathfindingRig;
-import frc.robot.pathplanning.RoutePlanner.Point;
-import frc.robot.pathplanning.RoutePlanner.Request;
+import frc.robot.pathplanning.input.ChoreoWaypoints.Point;
+import frc.robot.pathplanning.planner.PathfindingRig;
 import frc.robot.robotstate.PoseState;
+import frc.robot.robotstate.PoseState.Quality;
+import frc.robot.robotstate.PoseState.Snapshot;
 import frc.robot.subsystems.drive.Drive;
 import frc.robot.subsystems.drive.DriveConfig;
-import frc.robot.subsystems.drive.DriveStateSnapshot;
-import frc.robot.subsystems.drive.DriveStateSnapshot.Quality;
 import frc.robot.support.FakeDriveIO;
+import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.wpilib.command3.Command;
 import org.wpilib.command3.Scheduler;
 import org.wpilib.driverstation.Alliance;
 import org.wpilib.driverstation.RobotState;
 import org.wpilib.driverstation.internal.DriverStationBackend;
 import org.wpilib.hardware.hal.HAL;
 import org.wpilib.hardware.hal.RobotMode;
+import org.wpilib.hardware.hal.simulation.DriverStationDataJNI;
 import org.wpilib.math.geometry.Pose2d;
 import org.wpilib.math.geometry.Rotation2d;
 import org.wpilib.math.geometry.Translation2d;
@@ -42,6 +39,7 @@ import org.wpilib.system.Timer;
 class PathfindToPoseTest {
   private static final Pose2d START = new Pose2d(15.1, 1.5, Rotation2d.ZERO);
   private static final Pose2d GOAL = new Pose2d(15.2, 4, Rotation2d.ZERO);
+
   private final Scheduler scheduler = Scheduler.getDefault();
   private final FakeDriveIO io = new FakeDriveIO();
   private final PoseState state = new PoseState(Timer::getTimestamp);
@@ -56,6 +54,7 @@ class PathfindToPoseTest {
   @BeforeAll
   static void init() {
     assertTrue(HAL.initialize());
+
     DriverStationBackend.observeUserProgramStarting();
   }
 
@@ -68,106 +67,65 @@ class PathfindToPoseTest {
     enable(true);
     drive =
         new Drive(io, DriveConfig.combatA(), RobotState::isDisabled, Timer::getTimestamp, state);
-    command = command(rig);
+    BooleanSupplier canRunPractice = () -> side == Alliance.BLUE && !RobotState.isFMSAttached();
+    command =
+        new PathfindToPose(
+            drive,
+            state,
+            () -> now,
+            rig.planner,
+            "map",
+            "AUTONOMOUS",
+            GOAL,
+            canRunPractice,
+            () -> false);
     tick(START, 0);
   }
 
-  private PathfindToPose command(PathfindingRig source) {
-    return new PathfindToPose(
-        drive, state, () -> Optional.ofNullable(side), () -> now, source.planner);
-  }
-
   @Test
-  void failedActionAbortsBeforeLaterGatesAndWithdrawsOnce() {
-    var actions = new AtomicInteger();
-    var withdrawn = new AtomicInteger();
-    var request =
-        new Request(
-            "action",
-            FieldAssembly.PRACTICE,
-            List.of(
-                new Point(new Pose2d(15.1, 2.5, Rotation2d.ZERO), true, false, 2, 2),
-                new Point(GOAL, true, true, 2, 2)));
-    command =
-        new PathfindToPose(
-                drive, state, () -> Optional.of(side), () -> now, rig.planner, null, request)
-            .onGate(request, 1, actions::incrementAndGet)
-            .onGate(request, 2, () -> fail("late gate"))
-            .monitor(() -> actions.get() > 0, withdrawn::incrementAndGet);
-    var changed = new Request(request.name(), request.layout(), request.points().reversed());
-    assertThrows(
-        IllegalArgumentException.class, () -> command.onGate(changed, 1, actions::incrementAndGet));
-    assertThrows(IllegalArgumentException.class, () -> command.waitAt(request, 1, () -> true));
-    start(START);
+  void reportsEachGateOnceWithoutStoppingAtPasses() {
+    var first = new Point(new Pose2d(15.1, 2.5, Rotation2d.ZERO), true, 2, 2, 0, null);
+    var pass = new Point(new Pose2d(15.1, 3.2, Rotation2d.ZERO), false, 2, 2, 0, null);
+    var route = List.of(first, pass, new Point(GOAL, true, 2, 2, 0, null));
+    var path =
+        new PathfindThroughPoses(
+            drive,
+            state,
+            () -> now,
+            rig.planner,
+            "gates",
+            "AUTONOMOUS",
+            route,
+            null,
+            () -> side == Alliance.BLUE);
+
+    var passed = new ArrayList<Integer>();
+    path.onGatePassed(passed::add);
+    start(path);
     var position = START;
-    for (int i = 1; i < 400 && scheduler.isRunning(command); i++) {
+
+    int delivered = 0;
+
+    for (int i = 1; i <= 1410 && scheduler.isRunning(path); i++) {
+      if (rig.submitted > delivered) {
+        rig.offer(rig.start, rig.goal);
+        delivered++;
+      }
+
       tick(position, i * .01);
       speed = io.requestedVelocity;
       position =
           position.plus(new Twist2d(speed.vx * .01, speed.vy * .01, speed.omega * .01).exp());
-    }
-    finished(Result.FAULT, Reason.ACTION_FAILED);
-    assertEquals(1, actions.get());
-    assertEquals(1, withdrawn.get());
-  }
 
-  @Test
-  void stoppedActionWaitsForReadinessAndContinuesFromRest() {
-    exerciseStop(true);
-  }
-
-  @Test
-  void stoppedActionCannotExtendTheOverallDeadline() {
-    exerciseStop(false);
-  }
-
-  private void exerciseStop(boolean release) {
-    var actions = new AtomicInteger();
-    var withdrawn = new AtomicInteger();
-    var polls = new AtomicInteger();
-    var first = new Point(new Pose2d(15.1, 2.5, Rotation2d.ZERO), true, true, 2, 2);
-    // 停车后的首个普通门使用本段方向，动作编号仍按整条路线递增。
-    var pass = new Point(new Pose2d(15.1, 3.2, Rotation2d.ZERO), false, false, 2, 2);
-    var request =
-        new Request(
-            "wait",
-            FieldAssembly.PRACTICE,
-            List.of(first, pass, new Point(GOAL, true, true, 2, 2)));
-    command =
-        new PathfindToPose(
-                drive, state, () -> Optional.of(side), () -> now, rig.planner, null, request)
-            .onGate(request, 1, actions::incrementAndGet)
-            .waitAt(
-                request,
-                1,
-                () -> {
-                  assertTrue(io.stopped);
-                  assertEquals(1, actions.get());
-                  return polls.incrementAndGet() >= 25 && release;
-                })
-            .onGate(request, 2, actions::incrementAndGet)
-            .onGate(request, 3, actions::incrementAndGet)
-            .monitor(() -> false, withdrawn::incrementAndGet);
-    start(START);
-    var position = START;
-    for (int i = 1; i <= 1410 && scheduler.isRunning(command); i++) {
-      tick(position, i * .01);
-      speed = io.requestedVelocity;
-      position =
-          position.plus(new Twist2d(speed.vx * .01, speed.vy * .01, speed.omega * .01).exp());
+      if (!passed.isEmpty() && passed.size() < route.size()) {
+        assertFalse(io.stopped);
+      }
     }
-    assertEquals(1, rig.planner.requestId());
-    if (release) {
-      finished(Result.SUCCESS, Reason.NONE);
-      assertEquals(25, polls.get());
-      assertEquals(3, actions.get());
-      assertEquals(0, withdrawn.get());
-    } else {
-      finished(Result.TIMEOUT, Reason.TOTAL_TIMEOUT);
-      assertTrue(polls.get() > 25);
-      assertEquals(1, actions.get());
-      assertEquals(1, withdrawn.get());
-    }
+
+    assertEquals(route.size(), delivered);
+    assertEquals(List.of(1, 2, 3), passed);
+    assertTrue(position.getTranslation().getDistance(GOAL.getTranslation()) < .03);
+    assertStopped(path);
   }
 
   private static void enable(boolean enabled) {
@@ -189,55 +147,151 @@ class PathfindToPoseTest {
     drive.publishState();
     now = seconds;
     state.accept(
-        new DriveStateSnapshot(
-            pose, speed, Timer.getTimestamp(), true, precise, pose, Quality.VISION));
-    rig.planner.readInputs();
+        new Snapshot(pose, speed, Timer.getTimestamp(), true, precise, pose, Quality.VISION));
+    rig.planner.readPathInputs();
     scheduler.run();
+
     assertSame(pose, state.getPose(), "命令不可重置定位");
   }
 
-  private void start(Pose2d pose) {
+  private void start(Command task) {
+    start(task, START);
+  }
+
+  private void start(Command task, Pose2d pose) {
     tick(pose, 0);
-    scheduler.schedule(command);
+    scheduler.schedule(task);
     tick(pose, 0);
   }
 
-  private void finished(Result result, Reason reason) {
-    assertEquals(result, command.result());
-    assertEquals(reason, command.reason());
-    assertFalse(scheduler.isRunning(command));
+  private void assertStopped(Command task) {
+    assertFalse(scheduler.isRunning(task));
     assertTrue(io.stopped);
     assertEquals(0, Math.hypot(io.requestedVelocity.vx, io.requestedVelocity.vy));
     assertEquals(0, io.requestedVelocity.omega);
   }
 
   @Test
-  void onlyBlueWithPreciseFiniteStateAndStationaryDriveCanStart() {
-    side = null;
-    start(START);
-    finished(Result.FAULT, Reason.UNKNOWN_ALLIANCE);
-    side = Alliance.RED;
-    start(START);
-    finished(Result.FAULT, Reason.RED_ALLIANCE);
-    side = Alliance.BLUE;
-    precise = false;
-    start(START);
-    finished(Result.FAULT, Reason.POSE_NOT_PRECISE);
-    precise = true;
+  void practiceAutoRejectsUnsafeStartsAndCancelsOnStationLoss() {
+    try {
+      DriverStationSim.setEStop(true);
+      enable(false);
+
+      assertFalse(DriveCommands.canNavigate(state, () -> true));
+
+      DriverStationSim.setEStop(false);
+      DriverStationSim.setFmsAttached(true);
+      enable(true);
+
+      assertTrue(DriveCommands.canNavigate(state, () -> side == Alliance.BLUE));
+
+      start(command);
+      assertStopped(command);
+
+      assertEquals(0, rig.submitted);
+
+      DriverStationSim.setFmsAttached(false);
+      enable(true);
+      start(command);
+      offerPath();
+      int before = io.velocityWrites;
+      DriverStationSim.setFmsAttached(true);
+      enable(true);
+      tick(START, .02);
+
+      assertStopped(command);
+      assertEquals(before, io.velocityWrites);
+
+      DriverStationSim.setFmsAttached(false);
+      enable(true);
+      start(command);
+      offerPath();
+      before = io.velocityWrites;
+
+      // HAL 发包时会重连。像整车场景一样，在最后一包后断站，由调度器取消。
+      DriverStationDataJNI.notifyNewData();
+      DriverStationSim.setDsAttached(false);
+      DriverStationBackend.refreshData();
+      tick(START, .02);
+      assertStopped(command);
+
+      assertEquals(before, io.velocityWrites);
+    } finally {
+      DriverStationSim.setEStop(false);
+      DriverStationSim.setFmsAttached(false);
+      DriverStationSim.setDsAttached(true);
+      enable(false);
+    }
+  }
+
+  @Test
+  void invalidInputsAndMovingStartsNeverSubmit() {
+    // 联盟、失视和禁行起点由整车场景从驾驶站入口验证。
     speed = new ChassisVelocities(Double.NaN, 0, 0);
-    start(START);
-    finished(Result.FAULT, Reason.INVALID_STATE);
+    start(command);
+    assertStopped(command);
+
     speed = new ChassisVelocities(.09, .09, 0);
-    start(START);
-    finished(Result.FAULT, Reason.MOVING);
+    start(command);
+    assertStopped(command);
+
     speed = new ChassisVelocities(0, 0, .121);
-    start(START);
-    finished(Result.FAULT, Reason.MOVING);
+    start(command);
+    assertStopped(command);
+
     speed = new ChassisVelocities(.10, 0, .12);
-    start(new Pose2d(7.2, 4, Rotation2d.ZERO));
-    finished(Result.FAULT, Reason.BLOCKED_START);
-    assertEquals(0, rig.planner.requestId());
-    start(START);
+
+    assertEquals(0, rig.submitted);
+
+    var blocked = new Pose2d(13.5, 4, Rotation2d.ZERO);
+    var blockedPath =
+        new PathfindToPose(
+            drive,
+            state,
+            () -> now,
+            rig.planner,
+            "blocked",
+            "AUTONOMOUS",
+            blocked,
+            () -> true,
+            () -> false);
+    start(blockedPath);
+    assertStopped(blockedPath);
+
+    var emptyPath =
+        new PathfindThroughPoses(
+            drive,
+            state,
+            () -> now,
+            rig.planner,
+            "missing",
+            "AUTONOMOUS",
+            List.of(),
+            null,
+            () -> side == Alliance.BLUE);
+    start(emptyPath);
+    assertStopped(emptyPath);
+
+    var badGate = new Point(blocked, false, 2, 2, 0, null);
+    var finish = new Point(GOAL, true, 2, 2, 0, null);
+    var path =
+        new PathfindThroughPoses(
+            drive,
+            state,
+            () -> now,
+            rig.planner,
+            "blocked gate",
+            "AUTONOMOUS",
+            List.of(badGate, finish),
+            null,
+            () -> side == Alliance.BLUE);
+    start(path);
+    assertStopped(path);
+
+    assertEquals(0, rig.submitted);
+
+    start(command);
+
     assertEquals(1, rig.submitted);
     assertTrue(io.stopped);
   }
@@ -253,130 +307,106 @@ class PathfindToPoseTest {
 
   @Test
   void missingOrLateInputTimesOutWithoutDirectFallback() {
-    start(START);
+    start(command);
     tick(START, .999);
+
     assertTrue(io.stopped);
+
     offerPath();
     tick(START, 1);
-    finished(Result.TIMEOUT, Reason.PLAN_TIMEOUT);
+    assertStopped(command);
     int reads = rig.reads;
     tick(START, 1.2);
+
     assertEquals(reads, rig.reads);
   }
 
   @Test
   void cancellationBeatsAResultDeliveredInTheSameCycle() {
-    start(START);
+    command.log.recordPreview();
+
+    start(command);
     offerPath();
-    rig.planner.readInputs();
+    rig.planner.readPathInputs();
     scheduler.cancel(command);
     tick(START, .01);
-    finished(Result.CANCELLED, Reason.INTERRUPTED);
+    assertStopped(command);
+
     assertEquals(1, rig.reads);
-    start(START);
+
+    start(command);
     tick(START, .02);
+
     assertTrue(io.stopped);
-    assertEquals(2, rig.planner.requestId());
+    assertEquals(2, rig.submitted);
+
     enable(false);
     tick(START, .03);
-    finished(Result.CANCELLED, Reason.DISABLED);
+    assertStopped(command);
     enable(true);
     tick(START, .04);
+
     assertFalse(scheduler.isRunning(command));
-    assertEquals(2, rig.planner.requestId());
+    assertEquals(2, rig.submitted);
   }
 
   @Test
   void checksAllianceAndLocalizationBeforeActingOnAPendingCandidate() {
-    start(START);
+    start(command);
     offerPath();
     int before = io.velocityWrites;
     side = Alliance.RED;
     tick(START, .02);
+
     assertEquals(before, io.velocityWrites);
-    finished(Result.FAULT, Reason.RED_ALLIANCE);
+
+    assertStopped(command);
     side = Alliance.BLUE;
-    start(START);
+    start(command);
     offerPath();
     tick(START, .02);
+
     assertFalse(io.stopped);
     assertEquals(before + 1, io.velocityWrites);
+
     precise = false;
     tick(START, .03);
-    finished(Result.FAULT, Reason.POSE_NOT_PRECISE);
+    assertStopped(command);
   }
 
   @Test
   void invalidMovementOrExcessiveTrackingErrorStopsImmediately() {
-    start(START);
+    start(command);
     tick(new Pose2d(13.5, 4, Rotation2d.ZERO), .01);
-    finished(Result.FAULT, Reason.BLOCKED_MOTION);
-    start(START);
+    assertStopped(command);
+    start(command);
     offerPath();
     tick(START, .02);
     tick(new Pose2d(15.1, 1.8, Rotation2d.ZERO), .03);
-    finished(Result.FAULT, Reason.TRACKING_ERROR);
+    assertStopped(command);
   }
 
   @Test
   void deadlineCountsWaitingAndFollowingTogether() {
-    start(START);
+    start(command);
     offerPath();
     tick(START, .85);
+
     assertFalse(io.stopped);
+
     tick(START, 14);
-    finished(Result.TIMEOUT, Reason.TOTAL_TIMEOUT);
+    assertStopped(command);
   }
 
   @Test
-  void shortSegmentChecksEveryCellIncludingTheCorner() {
-    var blocked = new PathfindingRig(NavigationFixture.blockedApproach());
-    assertTrue(blocked.planner.map().ready());
-    command = command(blocked);
-    start(new Pose2d(14.91, 3.73, Rotation2d.ZERO));
-    finished(Result.FAULT, Reason.BLOCKED_SHORT_SEGMENT);
-    assertEquals(0, blocked.planner.requestId());
-    assertEquals(0, blocked.submitted);
-  }
-
-  @Test
-  void nearbyTargetUsesTheWholeShortSegmentAndStillChecksDrift() {
+  void pathfindingAlwaysWaitsForASearchEvenCloseToTheGoal() {
     var near = new Pose2d(15.2, 3.61, Rotation2d.ZERO);
-    start(near);
-    tick(near, .12);
-    assertEquals(Result.RUNNING, command.result());
-    assertEquals(0, rig.submitted);
-    tick(new Pose2d(14.92, 3.75, Rotation2d.ZERO), .13);
-    finished(Result.FAULT, Reason.TRACKING_ERROR);
-  }
+    start(command, near);
 
-  @Test
-  void rotationAndBriefStopsDoNotBypassFinalSettle() {
-    var rotated = new Pose2d(GOAL.getTranslation(), Rotation2d.fromDegrees(35));
-    start(rotated);
-    tick(rotated, .12);
-    assertEquals(Result.RUNNING, command.result());
-    tick(GOAL, .20);
-    speed = new ChassisVelocities(.11, 0, 0);
-    tick(GOAL, .29);
-    speed = new ChassisVelocities();
-    tick(GOAL, .30);
-    tick(GOAL, .39);
-    assertEquals(Result.RUNNING, command.result());
-    tick(GOAL, .41);
-    finished(Result.SUCCESS, Reason.NONE);
-    assertEquals(0, rig.submitted);
-    assertEquals(1, rig.planner.requestId());
-  }
+    assertEquals(1, rig.submitted);
+    assertTrue(io.stopped);
 
-  @Test
-  void sameCellCorrectionHasItsOwnTimeout() {
-    var near = new Pose2d(15.15, 4.08, Rotation2d.ZERO);
-    assertTrue(rig.planner.map().sharesGridCell(near.getTranslation(), GOAL.getTranslation()));
-    start(near);
-    tick(GOAL, 1.95);
-    tick(near, 2.01);
-    finished(Result.TIMEOUT, Reason.GATE_TIMEOUT);
-    assertEquals(0, rig.submitted);
+    tick(near, 1.0);
+    assertStopped(command);
   }
 }

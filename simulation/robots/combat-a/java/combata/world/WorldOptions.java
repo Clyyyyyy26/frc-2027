@@ -3,26 +3,21 @@
 package combata.world;
 
 import combata.impact.ImpactCar.Trial;
-import frc.robot.field.FieldAssembly;
-import frc.robot.field.FieldConstants;
 import frc.robot.field.FieldDefinition;
 import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
 import org.wpilib.math.geometry.Pose2d;
 import org.wpilib.math.geometry.Rotation2d;
-import practice.PracticeStart;
 
 public record WorldOptions(
     Exercise exercise,
     String input,
-    String world,
+    FieldDefinition definition,
     Pose2d initialPose,
     long seed,
     String condition,
     String battery,
-    PracticeStart course,
-    boolean shortCourse,
     Tires tires,
     double frameClearanceMm) {
   /** 新轮半径减去磨损量得到实际半径。倍率只作用于轮地摩擦。 */
@@ -30,20 +25,31 @@ public record WorldOptions(
     static Tires parse(Properties properties) {
       double grip = number(properties, "wheelGrip", "1", "(0, 1]");
       double wear = number(properties, "wheelWearMm", "0", "[0, 5] mm");
-      if (grip <= 0 || grip > 1) throw new IllegalArgumentException("wheelGrip 应在 (0, 1]");
-      if (wear < 0 || wear > 5) throw new IllegalArgumentException("wheelWearMm 应在 [0, 5] mm");
+
+      if (grip <= 0 || grip > 1) {
+        throw new IllegalArgumentException("wheelGrip 应在 (0, 1]");
+      }
+      if (wear < 0 || wear > 5) {
+        throw new IllegalArgumentException("wheelWearMm 应在 [0, 5] mm");
+      }
+
       return new Tires(grip, wear);
     }
   }
 
   private static double number(Properties properties, String name, String fallback, String range) {
     String value = properties.getProperty("frc.sim." + name, fallback);
+
     try {
       double parsed = Double.parseDouble(value);
-      if (Double.isFinite(parsed)) return parsed;
+
+      if (Double.isFinite(parsed)) {
+        return parsed;
+      }
     } catch (NumberFormatException ignored) {
       // 非数值和非有限值都在这个入口给出可用范围。
     }
+
     throw new IllegalArgumentException("-P" + name + " 需要有限数 " + range + "，收到 " + value);
   }
 
@@ -63,157 +69,124 @@ public record WorldOptions(
     POWER,
     OPTICS,
     VISION,
-    OBSTACLE,
     POWER_CYCLE,
-    RESTART,
-    COURSE_AUTO,
-    COURSE_CANCEL,
-    COURSE_BLOCKED,
-    COURSE_SELECT;
-
-    private boolean course() {
-      return this == COURSE_AUTO
-          || this == COURSE_CANCEL
-          || this == COURSE_BLOCKED
-          || this == COURSE_SELECT;
-    }
+    THREE_POST
   }
 
   public static WorldOptions read(Exercise exercise) {
-    return parse(exercise, System.getProperties());
+    return parse(exercise, System.getProperties(), FieldDefinition.selected());
   }
 
-  static WorldOptions parse(Exercise exercise, Properties properties) {
+  static WorldOptions parse(Exercise exercise, Properties properties, FieldDefinition definition) {
     String input = properties.getProperty("frc.sim.input", "scenario");
-    String world = properties.getProperty("frc.field", FieldConstants.DEFAULT_FIELD);
-    boolean historical = !world.equals("practice");
-    if (historical) FieldDefinition.forWorld(world, "");
     boolean allowed =
         switch (exercise) {
-          case MANUAL, FIELD -> true;
-          case PASSAGE, PATHFIND -> historical;
-          default -> !historical;
+          case MANUAL, FIELD, PATHFIND, THREE_POST -> true;
+          case PASSAGE -> !definition.practice();
+          default -> definition.practice();
         };
-    if (!allowed)
-      throw new IllegalArgumentException("场景与 simWorld 不匹配 " + exercise + " / " + world);
-    reject(properties, "pace");
-    reject(properties, "trial");
-    reject(properties, "defender");
-    String defaultCondition = "nominal";
-    if (exercise == Exercise.RAMP) defaultCondition = "slow";
-    String condition = properties.getProperty("frc.sim.condition", defaultCondition);
-    if (exercise == Exercise.GRIP || exercise == Exercise.COURSE_AUTO) {
-      boolean weakBattery = exercise == Exercise.COURSE_AUTO && condition.equals("weak");
-      if (!weakBattery && !Set.of("nominal", "heavy").contains(condition))
-        throw new IllegalArgumentException("未知抓地试验 " + condition);
-    } else if (exercise == Exercise.RAMP) {
-      if (!Set.of(
-              "slow",
-              "fast",
-              "reverse",
-              "edge",
-              "brake",
-              "disable",
-              "push",
-              "over",
-              "around",
-              "clearance")
-          .contains(condition)) throw new IllegalArgumentException("未知直坡动作 " + condition);
-    } else if (exercise == Exercise.CONTACT) {
-      if (!Set.of("nominal", "side", "still").contains(condition))
-        throw new IllegalArgumentException("未知接触对照 " + condition);
-    } else if (exercise == Exercise.POWER) {
-      if (!Set.of("nominal", "weak", "partial").contains(condition))
-        throw new IllegalArgumentException("未知电池工况 " + condition);
-    } else if (exercise == Exercise.OPTICS) {
-      if (!Set.of("nominal", "offset", "blind", "jitter").contains(condition))
-        throw new IllegalArgumentException("未知镜头工况 " + condition);
-    } else if (exercise == Exercise.VISION) {
-      if (!Set.of("nominal", "offset", "reverse").contains(condition))
-        throw new IllegalArgumentException("未知安装工况 " + condition);
-    } else reject(properties, "condition");
-    String battery = properties.getProperty("frc.sim.battery", "agm");
-    if (!Set.of("agm", "wpilib").contains(battery))
-      throw new IllegalArgumentException("未知供电模型 " + battery);
-    if (battery.equals("wpilib") && (condition.equals("weak") || condition.equals("partial")))
-      throw new IllegalArgumentException("WPILib 默认电池没有内阻和电量档位");
-    long seed = Long.parseLong(properties.getProperty("frc.sim.seed", "6766"));
-    PracticeStart course = null;
-    boolean chosen = properties.containsKey("frc.sim.course");
-    boolean shortCourse =
-        FieldAssembly.SHORT_COURSE.equals(properties.getProperty("frc.sim.course"));
-    if (shortCourse) {
-      if (historical || (exercise != Exercise.MANUAL && exercise != Exercise.STANDARD)) {
-        throw new IllegalArgumentException("短程只能在训练场单目标寻路时选择");
-      }
-    } else if (exercise == Exercise.POWER_CYCLE
-        || exercise == Exercise.VISION
-        || exercise == Exercise.RESTART) {
-      course = PracticeStart.SPRINT;
-      if (exercise == Exercise.RESTART) course = PracticeStart.SLALOM;
-      if (chosen && !course.id().equals(properties.getProperty("frc.sim.course")))
-        throw new IllegalArgumentException(exercise + " 需要 -Pcourse=" + course.id());
-    } else if (exercise.course()
-        || exercise == Exercise.MANUAL && chosen && world.equals("practice")) {
-      course = PracticeStart.named(properties.getProperty("frc.sim.course"));
-      if (exercise == Exercise.COURSE_CANCEL && course != PracticeStart.DOUBLE_EIGHT)
-        throw new IllegalArgumentException("取消试验指定连环双 8");
-      if (exercise == Exercise.COURSE_BLOCKED && course != PracticeStart.SPRINT)
-        throw new IllegalArgumentException("阻挡试验指定折返");
 
-    } else {
-      reject(properties, "course");
+    if (!allowed) {
+      throw new IllegalArgumentException("场景与 world 不匹配 " + exercise + " / " + definition.world());
     }
+
+    String defaultCondition = "nominal";
+
+    if (exercise == Exercise.RAMP) {
+      defaultCondition = "slow";
+    }
+
+    String condition = properties.getProperty("frc.sim.condition", defaultCondition);
+
+    var conditions =
+        switch (exercise) {
+          case GRIP -> Set.of("nominal", "heavy");
+          case RAMP ->
+              Set.of(
+                  "slow",
+                  "fast",
+                  "reverse",
+                  "edge",
+                  "brake",
+                  "disable",
+                  "push",
+                  "over",
+                  "around",
+                  "clearance");
+          case CONTACT -> Set.of("nominal", "side", "still");
+          case POWER -> Set.of("nominal", "weak", "partial");
+          case OPTICS -> Set.of("nominal", "offset", "blind", "jitter");
+          case VISION -> Set.of("nominal", "offset", "reverse");
+          default -> {
+            reject(properties, "condition");
+            yield Set.of("nominal");
+          }
+        };
+
+    if (!conditions.contains(condition)) {
+      throw new IllegalArgumentException("未知工况 " + exercise + " / " + condition);
+    }
+
+    String battery = properties.getProperty("frc.sim.battery", "agm");
+
+    if (!Set.of("agm", "wpilib").contains(battery)) {
+      throw new IllegalArgumentException("未知供电模型 " + battery);
+    }
+    if (battery.equals("wpilib") && (condition.equals("weak") || condition.equals("partial"))) {
+      throw new IllegalArgumentException("WPILib 默认电池没有内阻和电量档位");
+    }
+
+    long seed = Long.parseLong(properties.getProperty("frc.sim.seed", "6766"));
     var tires = Tires.parse(properties);
-    if (!world.equals("practice")) reject(properties, "frameClearanceMm");
+
+    if (!definition.practice()) {
+      reject(properties, "frameClearanceMm");
+    }
+
     double clearance = number(properties, "frameClearanceMm", "100", "大于轮胎磨损量，单位 mm");
-    if (clearance <= tires.wearMm())
+
+    if (clearance <= tires.wearMm()) {
       throw new IllegalArgumentException("frameClearanceMm 必须大于 wheelWearMm，磨损后车梁不能触地");
-    String start = WorldAssembly.defaultStart(exercise, condition, world, course);
-    if (shortCourse) start = "6.3,3.1,0";
+    }
+
+    String start = WorldAssembly.defaultStart(exercise, condition, definition);
     var pose = placement(properties.getProperty("frc.sim.pose", start));
     return new WorldOptions(
-        exercise,
-        input,
-        world,
-        pose,
-        seed,
-        condition,
-        battery,
-        course,
-        shortCourse,
-        tires,
-        clearance);
+        exercise, input, definition, pose, seed, condition, battery, tires, clearance);
   }
 
   private static void reject(Properties properties, String key) {
-    if (properties.containsKey("frc.sim." + key))
+    if (properties.containsKey("frc.sim." + key)) {
       throw new IllegalArgumentException("本场景不支持 -P" + key);
+    }
   }
 
   private static Pose2d placement(String text) {
     String[] values = text.split(",", -1);
-    if (values.length != 3) throw new IllegalArgumentException("frc.sim.pose 需要 x,y,yawDegrees");
+
+    if (values.length != 3) {
+      throw new IllegalArgumentException("frc.sim.pose 需要 x,y,yawDegrees");
+    }
+
     double x = Double.parseDouble(values[0]);
     double y = Double.parseDouble(values[1]);
     double yaw = Double.parseDouble(values[2]);
-    if (!Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(yaw))
+
+    if (!Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(yaw)) {
       throw new IllegalArgumentException("初始摆位应为有限数值");
+    }
+
     return new Pose2d(x, y, Rotation2d.fromDegrees(yaw));
   }
 
   Optional<Trial> impactTrial() {
-    if (exercise == Exercise.CONTACT && condition.equals("side")) return Optional.of(Trial.SIDE);
-    if (exercise == Exercise.RAMP && condition.equals("push")) return Optional.of(Trial.PUSH);
+    if (exercise == Exercise.CONTACT && condition.equals("side")) {
+      return Optional.of(Trial.SIDE);
+    }
+    if (exercise == Exercise.RAMP && condition.equals("push")) {
+      return Optional.of(Trial.PUSH);
+    }
+
     return Optional.empty();
-  }
-
-  public FieldDefinition definition() {
-    if (shortCourse) return FieldDefinition.forWorld(world, FieldAssembly.SHORT_COURSE);
-    return FieldDefinition.forWorld(world, "");
-  }
-
-  public String layoutId() {
-    return definition().layoutId();
   }
 }

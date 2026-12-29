@@ -13,6 +13,9 @@ import org.wpilib.system.Timer;
 
 /** Test double for the native snapshot boundary. Deliberately does not emulate CTRE pose fusion. */
 public final class FakeDriveIO implements DriveIO {
+  private final SwerveDriveKinematics kinematics =
+      new SwerveDriveKinematics(DriveConfig.combatA().drive().moduleTranslations());
+
   public Pose2d pose = Pose2d.ZERO;
   public ChassisVelocities measuredVelocity = new ChassisVelocities();
   public ChassisVelocities requestedVelocity = new ChassisVelocities();
@@ -42,12 +45,15 @@ public final class FakeDriveIO implements DriveIO {
   public void updateInputs(DriveIOInputs inputs) {
     inputs.pose = pose;
     inputs.velocity = measuredVelocity;
+    inputs.moduleVelocities = kinematics.toSwerveModuleVelocities(measuredVelocity);
     inputs.connected = connected;
+
     for (int i = 0; i < 8; i++) {
       inputs.limitStatus[i] = limitStatus[i];
       inputs.supplyValid[i] = connected;
       inputs.supplyCurrentAmps[i] = 1 + i;
     }
+
     inputs.odometryValid = odometryValid;
     inputs.deviceReset = deviceReset;
     inputs.timestampSeconds = Timer.getTimestamp() + timestampOffset;
@@ -61,18 +67,11 @@ public final class FakeDriveIO implements DriveIO {
   }
 
   @Override
-  public void setVelocity(ChassisVelocities velocity) {
+  public void setModuleTargets(SwerveModuleVelocity[] targets, double[] x, double[] y) {
     velocityWrites++;
-    requestedVelocity = velocity;
+    requestedVelocity = kinematics.toChassisVelocities(targets);
     stopped = false;
     locked = false;
-  }
-
-  @Override
-  public void setModuleTargets(SwerveModuleVelocity[] targets, double[] x, double[] y) {
-    setVelocity(
-        new SwerveDriveKinematics(DriveConfig.combatA().drive().moduleTranslations())
-            .toChassisVelocities(targets));
   }
 
   @Override

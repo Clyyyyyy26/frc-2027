@@ -1,26 +1,12 @@
-// 机器人和桌面默认读取同一个构建选择，桌面覆盖只影响本次仿真。
-// 场地布局、换边和目标由 FieldDefinition 按场地名读取。
+// 当季任务使用的场地坐标。赛前用训练场的绿色停车框作为单点目标。
+// Auto 和手动寻路共用此点，是否可以通过由实际地图决定。
 package frc.robot.field;
 
-import java.io.IOException;
-import java.io.UncheckedIOException;
-import java.util.Properties;
+import org.wpilib.math.geometry.Pose2d;
+import org.wpilib.math.geometry.Rotation2d;
 
 public final class FieldConstants {
+  public static final Pose2d GOAL = new Pose2d(15.2, 4, Rotation2d.ZERO);
+
   private FieldConstants() {}
-
-  public static final String DEFAULT_FIELD = defaultField();
-
-  private static String defaultField() {
-    var settings = new Properties();
-    try (var in = FieldConstants.class.getResourceAsStream("/fields/field.properties")) {
-      if (in == null) throw new IllegalStateException("缺少场地选择");
-      settings.load(in);
-      var world = settings.getProperty("world");
-      if (world == null) throw new IllegalStateException("缺少默认场地 world");
-      return world;
-    } catch (IOException failure) {
-      throw new UncheckedIOException("无法读取默认场地", failure);
-    }
-  }
 }
