@@ -5,42 +5,44 @@ package frc.robot.pathplanning.planner;
 import static frc.robot.pathplanning.input.TrajectoryConfig.SETTLE_ANGLE_RADIANS;
 import static frc.robot.pathplanning.planner.GridSearch.MAX_START_DRIFT_METERS;
 
-import com.pathplanner.lib.path.GoalEndState;
 import com.pathplanner.lib.path.PathConstraints;
 import com.pathplanner.lib.path.PathPlannerPath;
 import com.pathplanner.lib.path.PathPoint;
 import com.pathplanner.lib.path.RotationTarget;
 import com.pathplanner.lib.trajectory.PathPlannerTrajectory;
+import com.pathplanner.lib.util.GeometryUtil;
 import frc.robot.pathplanning.input.ChoreoWaypoints.Point;
+import frc.robot.pathplanning.input.NavigationGrid;
 import frc.robot.pathplanning.input.TrajectoryConfig;
 import frc.robot.pathplanning.planner.TrajectorySegment.Gate;
 import frc.robot.pathplanning.planner.TrajectorySegment.Kind;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.function.BiPredicate;
 import org.wpilib.math.geometry.Pose2d;
 import org.wpilib.math.geometry.Rotation2d;
 import org.wpilib.math.geometry.Translation2d;
+import org.wpilib.math.spline.CubicHermiteSpline;
+import org.wpilib.math.spline.SplineHelper;
 
 final class GatePathBuilder {
   private record Leg(int anchor, Rotation2d outgoing, PathConstraints limits) {}
 
-  private final BiPredicate<Translation2d, Translation2d> canTraverse;
-  private final PathConstraints limits;
+  private final NavigationGrid map;
+  private final PathConstraints planning;
+  private final PathConstraints execution;
   private final double smoothingDistance;
   private final List<Point> waypoints;
   private final List<PathPoint> points = new ArrayList<>();
   private final List<Leg> legs = new ArrayList<>();
+  private CubicHermiteSpline[] directions;
 
   GatePathBuilder(
-      List<Point> waypoints,
-      Translation2d start,
-      TrajectoryConfig model,
-      BiPredicate<Translation2d, Translation2d> canTraverse) {
+      List<Point> waypoints, Translation2d start, TrajectoryConfig model, NavigationGrid map) {
     this.waypoints = waypoints;
-    limits = model.limits();
+    planning = model.goalTrackingLimits();
+    execution = model.limits();
     smoothingDistance = model.smoothingDistance();
-    this.canTraverse = canTraverse;
+    this.map = map;
     points.add(new PathPoint(start));
   }
 
@@ -64,16 +66,27 @@ final class GatePathBuilder {
     return points.getLast().position;
   }
 
-  private Rotation2d gateTangent(Translation2d from, Translation2d to, Point point) {
-    if (point.tangent() != null) {
-      return point.tangent();
-    }
+  // WPILib 按整条门序求连续过点方向，PathPlanner 再用实际搜索结果接入。
+  private Rotation2d gateDirection(Translation2d from, Translation2d to, Rotation2d incoming) {
     if (legs.size() + 1 == waypoints.size()) {
-      return to.minus(from).getAngle().orElseThrow();
+      // 末点没有后继点，沿最后一段的弦对称地收尾。
+      var chord = to.minus(from).getAngle().orElseThrow();
+      return chord.plus(chord.minus(incoming));
     }
 
-    var after = waypoints.get(legs.size() + 1).pose().getTranslation();
-    return after.minus(from).getAngle().orElseThrow();
+    if (legs.isEmpty()) {
+      var middle =
+          waypoints.subList(0, waypoints.size() - 1).stream()
+              .map(point -> point.pose().getTranslation())
+              .toArray(Translation2d[]::new);
+      var end = goal().pose().getTranslation();
+      var approach = end.minus(middle[middle.length - 1]).getAngle().orElseThrow();
+      var controls =
+          SplineHelper.getCubicControlVectorsFromWaypoints(
+              new Pose2d(from, incoming), middle, new Pose2d(end, approach));
+      directions = SplineHelper.getCubicSplinesFromControlVectors(controls[0], middle, controls[1]);
+    }
+    return directions[legs.size()].getPoint(1).orElseThrow().pose.getRotation();
   }
 
   // AD* 给出绕行点列，不保证进出门的切向。保留绕障的转折，在两端按门向接入。
@@ -81,14 +94,13 @@ final class GatePathBuilder {
     int last = candidate.length - 1;
     var from = candidate[0];
     var to = candidate[last];
-    var point = waypoints.get(legs.size());
     var incoming = candidate[1].minus(from).getAngle().orElseThrow();
 
     if (!legs.isEmpty()) {
       incoming = legs.getLast().outgoing();
     }
 
-    var outgoing = gateTangent(candidate[last - 1], to, point);
+    var outgoing = gateDirection(from, to, incoming);
     var anchors = new ArrayList<Pose2d>();
     anchors.add(new Pose2d(from, incoming));
 
@@ -106,32 +118,41 @@ final class GatePathBuilder {
     }
 
     anchors.add(new Pose2d(to, outgoing));
-    var waypoints = PathPlannerPath.waypointsFromPoses(anchors);
-    var endState = new GoalEndState(0, point.pose().getRotation());
-    var curve = new PathPlannerPath(waypoints, limits, null, endState);
-    var positions = GridSearch.coordinates(curve);
-
-    if (positions.length < 2 || !positions[positions.length - 1].equals(to)) {
-      return false;
+    // 原生路径默认约每 20 cm 取一点，大于过点容差。用同一条原生曲线加密采样并保留锚点。
+    var curve = PathPlannerPath.waypointsFromPoses(anchors);
+    var positions = new ArrayList<Translation2d>();
+    positions.add(from);
+    for (int i = 1; i < curve.size(); i++) {
+      var a = curve.get(i - 1);
+      var b = curve.get(i);
+      double chord = a.anchor().getDistance(b.anchor());
+      int count = (int) Math.ceil(2 * chord / TrajectoryConfig.PASS_TOLERANCE_METERS);
+      for (int j = 1; j < count; j++) {
+        double fraction = (double) j / count;
+        var point =
+            GeometryUtil.cubicLerp(
+                a.anchor(), a.nextControl(), b.prevControl(), b.anchor(), fraction);
+        positions.add(point);
+      }
+      positions.add(b.anchor());
     }
-
     return appendIfValid(positions, outgoing);
   }
 
   // 先完整检查，再一次写入原生点列。失败候选不留下任何部分路径。
-  private boolean appendIfValid(Translation2d[] positions, Rotation2d outgoing) {
+  private boolean appendIfValid(List<Translation2d> positions, Rotation2d outgoing) {
     Rotation2d previous = null;
 
     if (!legs.isEmpty()) {
       previous = legs.getLast().outgoing();
     }
 
-    for (int i = 1; i < positions.length; i++) {
-      var from = positions[i - 1];
-      var to = positions[i];
+    for (int i = 1; i < positions.size(); i++) {
+      var from = positions.get(i - 1);
+      var to = positions.get(i);
       var delta = to.minus(from);
 
-      if (delta.getNorm() < 1e-6 || !canTraverse.test(from, to)) {
+      if (delta.getNorm() < 1e-6 || !map.isSegmentFree(from, to)) {
         return false;
       }
 
@@ -151,26 +172,31 @@ final class GatePathBuilder {
     int index = legs.size();
     var gate = waypoints.get(index);
     var prior = waypoints.get(Math.max(0, index - 1));
-    // 区间两端同时限速。
+    // 建轨给纠偏留出余量。实际跟随可用到底盘上限，两者都服从编辑的区间约束。
     double speed = Math.min(prior.maxSpeed(), gate.maxSpeed());
     double acceleration = Math.min(prior.maxAccel(), gate.maxAccel());
-    var approach =
-        new PathConstraints(
-            Math.min(limits.maxVelocityMPS(), speed),
-            Math.min(limits.maxAccelerationMPSSq(), acceleration),
-            limits.maxAngularVelocityRadPerSec(),
-            limits.maxAngularAccelerationRadPerSecSq());
+    var constraints = intervalLimits(planning, speed, acceleration);
 
-    for (int i = 1; i < positions.length; i++) {
-      points.add(new PathPoint(positions[i], null, approach));
+    for (int i = 1; i < positions.size(); i++) {
+      points.add(new PathPoint(positions.get(i), null, constraints));
     }
 
     if (gate.face()) {
       points.getLast().rotationTarget = new RotationTarget(index, gate.pose().getRotation());
     }
 
-    legs.add(new Leg(points.size() - 1, outgoing, approach));
+    var executionLimits = intervalLimits(execution, speed, acceleration);
+    legs.add(new Leg(points.size() - 1, outgoing, executionLimits));
     return true;
+  }
+
+  private static PathConstraints intervalLimits(
+      PathConstraints limits, double speed, double acceleration) {
+    return new PathConstraints(
+        Math.min(limits.maxVelocityMPS(), speed),
+        Math.min(limits.maxAccelerationMPSSq(), acceleration),
+        limits.maxAngularVelocityRadPerSec(),
+        limits.maxAngularAccelerationRadPerSecSq());
   }
 
   // 等路期间车可能滑动。只复核随实测起点改变的首边和第一个转角。
@@ -186,7 +212,7 @@ final class GatePathBuilder {
       var incoming = first.minus(origin).getAngle().orElseThrow();
       var outgoing = points.get(2).position.minus(first).getAngle().orElseThrow();
 
-      if (!canTraverse.test(origin, first)
+      if (!map.isSegmentFree(origin, first)
           || Math.abs(incoming.minus(outgoing).getRadians()) > Math.PI / 4) {
         throw new IllegalArgumentException("start moved");
       }
@@ -207,24 +233,19 @@ final class GatePathBuilder {
       var target = waypoints.get(index);
       var state = path.getState(leg.anchor());
 
-      if (target.face()
-          && Math.abs(state.pose.getRotation().minus(target.pose().getRotation()).getRadians())
-              > SETTLE_ANGLE_RADIANS) {
-        throw new IllegalArgumentException("heading " + number);
+      var kind = Kind.PASS;
+      if (target.face()) {
+        double error = state.pose.getRotation().minus(target.pose().getRotation()).getRadians();
+        if (Math.abs(error) > SETTLE_ANGLE_RADIANS) {
+          throw new IllegalArgumentException("heading " + number);
+        }
+        kind = Kind.PASS_WITH_HEADING;
       }
 
-      var kind = Kind.SETTLE;
-
-      if (number < waypoints.size()) {
-        if (state.linearVelocity <= .1) {
-          throw new IllegalArgumentException("stopped at pass " + number);
-        }
-
-        kind = Kind.PASS;
-
-        if (target.face()) {
-          kind = Kind.PASS_WITH_HEADING;
-        }
+      if (number == waypoints.size()) {
+        kind = Kind.SETTLE;
+      } else if (state.linearVelocity <= .1) {
+        throw new IllegalArgumentException("stopped at pass " + number);
       }
 
       gates.add(

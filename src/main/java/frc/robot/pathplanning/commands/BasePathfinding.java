@@ -3,8 +3,6 @@
 package frc.robot.pathplanning.commands;
 
 import static frc.robot.pathplanning.execution.ExecutionLog.recordExit;
-import static frc.robot.pathplanning.input.TrajectoryConfig.BUDGET_SECONDS;
-import static frc.robot.pathplanning.input.TrajectoryConfig.SETTLE_STABLE_SECONDS;
 
 import frc.robot.pathplanning.execution.ExecutionLog;
 import frc.robot.pathplanning.execution.MotionChecks;
@@ -20,7 +18,6 @@ import frc.robot.subsystems.drive.Drive;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
-import java.util.function.BiPredicate;
 import java.util.function.BooleanSupplier;
 import java.util.function.DoubleSupplier;
 import java.util.function.IntConsumer;
@@ -29,7 +26,6 @@ import org.wpilib.command3.Coroutine;
 import org.wpilib.command3.Mechanism;
 import org.wpilib.driverstation.RobotState;
 import org.wpilib.math.geometry.Pose2d;
-import org.wpilib.math.geometry.Translation2d;
 
 public final class BasePathfinding {
   private final Drive drive;
@@ -61,11 +57,11 @@ public final class BasePathfinding {
 
   boolean runTo(
       Coroutine cycle, Pose2d goal, BooleanSupplier permitted, BooleanSupplier manualOverride) {
-    var checks = new MotionChecks(planner.map(), null);
+    var checks = new MotionChecks(planner.map());
     var start = state.getPose();
     var measured = state.getVelocity();
     boolean ready =
-        controller.start()
+        controller.start(1)
             && !manualOverride.getAsBoolean()
             && canNavigate(permitted)
             && checks.canStart(start, measured, goal);
@@ -81,17 +77,15 @@ public final class BasePathfinding {
   }
 
   boolean runThrough(
-      Coroutine cycle,
-      List<Point> points,
-      BooleanSupplier permitted,
-      BiPredicate<Translation2d, Translation2d> extraClearance,
-      IntConsumer gatePassed) {
+      Coroutine cycle, List<Point> points, BooleanSupplier permitted, IntConsumer gatePassed) {
     Objects.requireNonNull(gatePassed);
-    var checks = new MotionChecks(planner.map(), extraClearance);
+    var checks = new MotionChecks(planner.map());
     var start = state.getPose();
     var measured = state.getVelocity();
     boolean ready =
-        controller.start() && canNavigate(permitted) && checks.canStart(start, measured, points);
+        controller.start(points.size())
+            && canNavigate(permitted)
+            && checks.canStart(start, measured, points);
     ExecutionLog.recordReady(ready);
 
     if (!ready) {
@@ -99,7 +93,7 @@ public final class BasePathfinding {
     }
 
     double now = clock.getAsDouble();
-    planner.startPathSearch(start, points, checks::canTraverse);
+    planner.startPathSearch(start, points);
     return follow(cycle, checks, now, permitted, () -> false, gatePassed);
   }
 
@@ -117,7 +111,6 @@ public final class BasePathfinding {
     var start = state.getPose();
     ExecutionLog.recordPlanning(start);
     double waitUntil = checks.beginPlanning(start, started);
-    double deadline = started + BUDGET_SECONDS;
 
     // 只有单目标没有门序。门序命令未配置通知时仍会传入空操作。
     boolean throughGates = gatePassed != null;
@@ -129,7 +122,7 @@ public final class BasePathfinding {
       }
       cycle.yield();
 
-      // 每次恢复先检查本拍许可和实测，再处理候选或发速。多圈交轨后也走这里。
+      // 每次恢复先检查本拍许可和实测，再处理候选或发速。多点交轨后也走这里。
       double now = clock.getAsDouble();
 
       if (manualOverride.getAsBoolean()) {
@@ -140,13 +133,16 @@ public final class BasePathfinding {
       var pose = state.getPose();
       var measured = state.getVelocity();
       boolean available = canNavigate(permitted);
-      double limit = follower == null ? waitUntil : deadline;
-
-      if (!checks.advanceMotion(available, pose, measured, now, limit)) {
+      if (!checks.advanceMotion(available, pose, measured)) {
         return false;
       }
 
       if (follower == null) {
+        if (now >= waitUntil) {
+          recordExit("TIMEOUT");
+          return false;
+        }
+
         var result = planner.advancePlanning(pose, measured);
 
         if (result == PlanningStatus.IN_PROGRESS) {
@@ -157,21 +153,20 @@ public final class BasePathfinding {
           return false;
         }
 
-        // 门序还要预留末门的持稳时间。单门也属于门序。
-        if (throughGates && now + route.duration() + SETTLE_STABLE_SECONDS > deadline) {
-          recordExit("TIMEOUT");
-          return false;
-        }
-
         Logger.recordOutput("Pathfinding/Trajectory", route.poses());
         follower = new GatedTrajectoryFollower(route, controller);
 
-        if (route.multiTurn()) {
+        if (throughGates) {
           continue;
         }
       }
 
-      var step = follower.step(now, pose, measured);
+      // 只把控制反馈对齐到本拍。进度、放行和安全检查仍看原始定位。
+      var feedbackPose = pose;
+      if (throughGates) {
+        feedbackPose = state.predict(0).orElse(pose);
+      }
+      var step = follower.step(now, pose, measured, feedbackPose);
       ExecutionLog.recordReference(step);
 
       if (!checks.advanceReference(pose, measured, step)) {

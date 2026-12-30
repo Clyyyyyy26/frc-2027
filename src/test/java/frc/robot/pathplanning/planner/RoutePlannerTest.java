@@ -19,6 +19,7 @@ import frc.robot.pathplanning.input.NavigationGrid;
 import frc.robot.pathplanning.input.TrajectoryConfig;
 import frc.robot.pathplanning.planner.RoutePlanner.PlanningStatus;
 import java.io.File;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -62,26 +63,13 @@ class RoutePlannerTest {
   }
 
   @Test
-  void rejectsMoreTurnsThanTheSegmentCanComplete() {
-    var stop = new Point(pose(GOAL), true, 2, 2, 40, null);
-    var request = List.of(stop);
-
-    planner.startPathSearch(pose(START), request, planner.map()::isSegmentFree);
-    rig.offerLeg();
-    var zero = new ChassisVelocities();
-
-    assertEquals(PlanningStatus.IN_PROGRESS, planner.advancePlanning(pose(START), zero));
-    assertEquals(PlanningStatus.FAILED, planner.advancePlanning(pose(START), zero));
-  }
-
-  @Test
   void buildsOneTrajectoryAfterConnectingEveryGate() {
-    var pass = new Point(pose(MID), false, 1.25, 1.5, 0, null);
-    var goal = new Point(pose(GOAL), true, 2, 2, 0, null);
+    var pass = new Point(pose(MID), false, 1.25, 1.5);
+    var goal = new Point(pose(GOAL), true, 2, 2);
     var start = pose(START);
     var zero = new ChassisVelocities();
 
-    planner.startPathSearch(start, List.of(pass, goal), planner.map()::isSegmentFree);
+    planner.startPathSearch(start, List.of(pass, goal));
     rig.offerLeg();
     assertEquals(PlanningStatus.IN_PROGRESS, planner.advancePlanning(start, zero));
     assertEquals(GOAL, rig.goal);
@@ -98,11 +86,45 @@ class RoutePlannerTest {
   }
 
   @Test
-  void rejectsLateBlockedPointBeforeStarting() {
-    var goal = new Point(pose(GOAL), true, 1, 1, 0, null);
-    var blocked = new Point(pose(new Translation2d(8.25, 4)), true, 1, 1, 0, null);
+  void straightPassSpeedDependsOnTheDistanceLeftToStop() {
+    var start = new Pose2d(1.2, 4, Rotation2d.ZERO);
+    var stopped = new ChassisVelocities();
+    double previousSpeed = Double.POSITIVE_INFINITY;
 
-    var checks = new MotionChecks(planner.map(), null);
+    // 只移动第二个中间点。起点、直线、车头和停车点都不变。
+    for (double x : new double[] {4, 5, 5.75}) {
+      var points =
+          List.of(3., x, 6.).stream()
+              .map(
+                  b ->
+                      new Point(
+                          new Pose2d(b, 4, Rotation2d.ZERO),
+                          true,
+                          Double.MAX_VALUE,
+                          Double.MAX_VALUE))
+              .toList();
+      planner.startPathSearch(start, points);
+      for (int i = 0; i < points.size(); i++) {
+        rig.offerLeg();
+        assertEquals(PlanningStatus.IN_PROGRESS, planner.advancePlanning(start, stopped));
+      }
+      var route =
+          assertInstanceOf(TrajectorySegment.class, planner.advancePlanning(start, stopped));
+      double time = route.gates().get(1).timeSeconds();
+      double speed = route.sample(time).linearVelocity;
+      assertTrue(speed > 0 && speed < previousSpeed);
+      assertTrue(speed > route.sample(time + .05).linearVelocity);
+      assertEquals(0, route.sample(route.duration()).linearVelocity);
+      previousSpeed = speed;
+    }
+  }
+
+  @Test
+  void rejectsLateBlockedPointBeforeStarting() {
+    var goal = new Point(pose(GOAL), true, 1, 1);
+    var blocked = new Point(pose(new Translation2d(8.25, 4)), true, 1, 1);
+
+    var checks = new MotionChecks(planner.map());
     assertFalse(checks.canStart(pose(START), new ChassisVelocities(), List.of(goal, blocked)));
   }
 
@@ -250,13 +272,13 @@ class RoutePlannerTest {
   }
 
   @Test
-  void searchAndTrajectoryUseTheRequestedGoalInsteadOfTheMapDefault() {
+  void searchAndTrajectoryUseTheRequestedGoalInsteadOfTheMapDefault() throws IOException {
     var base = NavigationFixture.practice();
 
     // 连同目标一起平移到负坐标区，格子编号不变。若计算依赖零原点，移回后的轨迹就会偏。
     var offset = new Translation2d(-16.125, -3.125);
     var original = requestedGoal(base, Translation2d.ZERO);
-    var shifted = requestedGoal(shiftedView(base, offset), offset);
+    var shifted = requestedGoal(NavigationFixture.practiceAt(offset), offset);
 
     assertEquals(original.duration(), shifted.duration(), 1e-6);
 
@@ -271,42 +293,6 @@ class RoutePlannerTest {
       assertEquals(a.fieldSpeeds.vy, b.fieldSpeeds.vy, 1e-6);
       assertEquals(a.fieldSpeeds.omega, b.fieldSpeeds.omega, 1e-6);
     }
-  }
-
-  private static NavigationGrid shiftedView(NavigationGrid base, Translation2d offset) {
-    return new NavigationGrid() {
-      public boolean ready() {
-        return base.ready();
-      }
-
-      public int rows() {
-        return base.rows();
-      }
-
-      public int columns() {
-        return base.columns();
-      }
-
-      public Translation2d cellCenter(int x, int y) {
-        return base.cellCenter(x, y).plus(offset);
-      }
-
-      public boolean sharesGridCell(Translation2d a, Translation2d b) {
-        return base.sharesGridCell(a.minus(offset), b.minus(offset));
-      }
-
-      public boolean isCellFree(int x, int y) {
-        return base.isCellFree(x, y);
-      }
-
-      public boolean isCellFree(Translation2d p) {
-        return base.isCellFree(p.minus(offset));
-      }
-
-      public boolean isSegmentFree(Translation2d a, Translation2d b) {
-        return base.isSegmentFree(a.minus(offset), b.minus(offset));
-      }
-    };
   }
 
   @Test
@@ -529,37 +515,35 @@ class RoutePlannerTest {
     }
 
     for (int i = 0; i < 2; i++) {
-      try (var layout = FieldAssembly.start(mode)) {
-        var grid = layout.loadGrid(mode);
-        var replay = RoutePlanner.create(grid, PathfindingRig.model(), true);
+      var grid = FieldAssembly.start(mode).loadGrid(mode);
+      var replay = RoutePlanner.create(grid, PathfindingRig.model(), true);
 
-        assertSame(grid, replay.map());
-        assertEquals(i, workers());
+      assertSame(grid, replay.map());
+      assertEquals(i, workers());
 
-        var route = RoutePlanner.create(grid, PathfindingRig.model(), false);
+      var route = RoutePlanner.create(grid, PathfindingRig.model(), false);
 
-        assertSame(grid, route.map());
+      assertSame(grid, route.map());
 
-        if (scenario.equals("missing") || scenario.equals("bad")) {
-          assertFalse(grid.ready());
-          assertTrue(grid.error().contains("navgrid.json"));
-          assertEquals(0, workers());
+      if (scenario.equals("missing") || scenario.equals("bad")) {
+        assertFalse(grid.ready());
+        assertTrue(grid.error().contains("navgrid.json"));
+        assertEquals(0, workers());
 
-          return;
-        }
-
-        assertTrue(grid.ready(), grid.error());
-        assertEquals(1, workers());
-
-        // 同一进程内再次按 Back。两个实测起点在同一格，第二次仍须从当时的实测位置出发。
-        var start = new Pose2d(5.00079, 3.99948, Rotation2d.ZERO);
-
-        if (i == 1) {
-          start = new Pose2d(5.11639, 3.85910, Rotation2d.ZERO);
-        }
-
-        navigate(route, FieldConstants.GOAL, start);
+        return;
       }
+
+      assertTrue(grid.ready(), grid.error());
+      assertEquals(1, workers());
+
+      // 同一进程内再次按 Back。两个实测起点在同一格，第二次仍须从当时的实测位置出发。
+      var start = new Pose2d(5.00079, 3.99948, Rotation2d.ZERO);
+
+      if (i == 1) {
+        start = new Pose2d(5.11639, 3.85910, Rotation2d.ZERO);
+      }
+
+      navigate(route, FieldConstants.GOAL, start);
     }
   }
 
