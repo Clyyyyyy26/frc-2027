@@ -44,7 +44,7 @@
 | 改动 | 本地怎样验 |
 | --- | --- |
 | 说明、规则、Skill | 核对差异、链接和实际入口。长期规则用一个适用任务和一个相邻反例走读。无需构建或整车 |
-| 局部实现、算法或重构 | 沿调用检查职责和退出，跑覆盖实际行为的现有测试，如 `./gradlew :test --tests 'frc.robot.pathplanning.NavigatorTest'`。只查编译可用 `./gradlew :compileJava` |
+| 局部实现、算法或重构 | 沿调用检查职责和退出，跑覆盖实际行为的现有测试，如 `./gradlew :test --tests 'frc.robot.commands.drive.PathfindToPoseTest'`。只查编译可用 `./gradlew :compileJava` |
 | 跨模块、公共接口、构建或依赖 | 选下方 A 组，合并受影响的专项。需要验证打包或桌面 JNI 时保留相应构建检查 |
 | 改动影响实际驾驶、机构联动或停车 | 优先选一个贯穿输入、执行和退出行为的[整车场景](acceptance.md#无人值守-sim)。如 `teleop` 已验证驾驶、接管和断连，就不再分别跑三次 |
 | 输入记录、恢复或控制重算受影响 | 用能触发该行为的一份同版日志[回放](#回放)，可复用所选 SIM 的源日志。只查原始数据直接读日志 |
@@ -88,7 +88,7 @@
 
 - **改 IO 契约或设备**时同步生产读写端和[模拟接线](../../simulation/README.md)。底盘用 `DriveIOSim` 提供 Phoenix 端口，视觉由 `VisionAssembly` 交出同一台相机。改动传感器形状后，核对原始批次和回放。
 - **改算法**时复用同一套设备。增益、融合和跟随参数在机器人代码中修改。相机实际安装、磨损和负载在仿真中修改，不能用同一个选项同时改变被测控制。
-- **改标称机械参数**时同步 Choreo 输入，核对编辑点和约束并复跑。仅调整实际磨损、假设载荷或控制增益时保留标称模型作为对照。
+- **改标称机械参数**时核对车模、任务目标和约束并复跑。仅调整实际磨损、假设载荷或控制增益时保留标称模型作为对照。
 
 验收写「如何启动 SIM、如何提供/触发输入、看什么数据、怎样判定、证据是什么」。验收寻路时先给出独立的预期终点，再记录 `Simulation/GroundTruth`（机身位置与航向）与 `RobotState/Pose/FusedPose` 各自对预期的误差。需要扩展测试时按[场景分工](acceptance.md#增加场景或换项目)选择位置。普通测试辅助，不能用编译通过替代仿真行为。自动、驾驶接管和电梯场景见 [仿真验证场景](../reference/verification-scenarios.md)。
 
@@ -102,7 +102,7 @@ REPLAY 不要与 SIM 并行启动——Robot 超类会启动 NT4 服务（端口
 
 按[日志契约](../reference/logging.md)比较输出，需要画面时用 AdvantageScope 查看。源日志 `/RealOutputs/` 与回放 `/ReplayOutputs/` 同名字段可对应。实车日志获取与匹配见 [frc-observe](../../.agents/skills/frc-observe/SKILL.md)。
 
-硬件参数改 corvus 标准输入后重新生成。物理模型变化后在官方 Choreo 更新模型并复跑实际任务；PathPlanner 和独立仿真直接使用 Java 模型，不维护中间配置文件。技术调研方法见 [调研指南](research.md)。
+硬件参数改 corvus 标准输入后重新生成。PathPlanner 和独立仿真直接使用 Java 模型，物理参数变化后复跑实际任务。技术调研方法见 [调研指南](research.md)。
 
 ## 独立代码审查（仅手动触发）
 

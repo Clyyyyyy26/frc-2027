@@ -1,9 +1,7 @@
 // 从一份 Limelight 完整结果中同时取曝光时间、整车位姿和参与解算的标签。
-// MegaTag1 已经应用相机安装变换。这里直接使用蓝方整车坐标。
+// MegaTag1 已经应用相机安装变换。这里直接使用场地中心整车坐标。
 package frc.robot.subsystems.vision.limelight;
 
-import com.limelightvision.FiducialTarget;
-import com.limelightvision.LimelightResults;
 import frc.robot.field.FieldGeometry;
 import frc.robot.lib.vision.AprilTagFrame;
 import frc.robot.lib.vision.AprilTagGeometry;
@@ -16,8 +14,9 @@ import frc.robot.subsystems.vision.VisionConfig.Camera;
 import frc.robot.subsystems.vision.VisionIO.CameraFrame;
 import java.util.Arrays;
 import java.util.Set;
+import org.wpilib.drivers.vision.limelight.FiducialTarget;
+import org.wpilib.drivers.vision.limelight.LimelightResults;
 import org.wpilib.fields.Field;
-import org.wpilib.math.geometry.Pose3d;
 import org.wpilib.math.geometry.Transform3d;
 
 final class LimelightFrameAdapter {
@@ -66,10 +65,7 @@ final class LimelightFrameAdapter {
       return AprilTagSolution.rejected(Status.INVALID_DATA);
     }
 
-    // 官方协议用全零位姿表示缺失，即使同一包里有标签也不能用它初始化机器人。
-    var pose = result.robotPoseMT1WpiBlue;
-
-    if (!result.hasTarget() || result.reportedTagCount == 0 || pose.equals(Pose3d.ZERO)) {
+    if (!result.hasTarget() || result.reportedTagCount == 0) {
       return AprilTagSolution.rejected(Status.NO_SOLUTION);
     }
 
@@ -80,9 +76,10 @@ final class LimelightFrameAdapter {
       return AprilTagSolution.rejected(Status.NO_TAGS);
     }
 
+    var pose = result.robotPoseMT1;
     double distance = result.avgTagDistanceMeters;
 
-    if (!AprilTagGeometry.isFinite(pose) || !Double.isFinite(distance) || distance <= 0) {
+    if (!Double.isFinite(distance) || distance <= 0) {
       return AprilTagSolution.rejected(Status.INVALID_DATA);
     }
     if (ids.length >= 2) {
@@ -106,7 +103,7 @@ final class LimelightFrameAdapter {
   }
 
   private boolean qualifies(LimelightResults result, FiducialTarget target) {
-    var robotPose = result.robotPoseMT1WpiBlue;
+    var robotPose = result.robotPoseMT1;
 
     // 在 WPILib 坐标下检查标签是否在镜头前方。外参只用于检查，不修改整车位姿。
     var cameraPose = robotPose.transformBy(robotToCamera);

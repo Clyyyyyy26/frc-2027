@@ -1,0 +1,154 @@
+// 用本车实测输入和轮组输出装配原生 Commands v3。
+// 直接对位读跟随速度。自动路径的四轮目标和轮力已经由库生成。
+package frc.robot.pathplanning;
+
+import com.pathplanner.lib.commandsv3.AutoBindings;
+import com.pathplanner.lib.commandsv3.PathPlannerCommands;
+import com.pathplanner.lib.config.PIDConstants;
+import com.pathplanner.lib.config.PathFollowerGains;
+import com.pathplanner.lib.config.SwerveDriveConfig;
+import com.pathplanner.lib.controllers.PathFollower;
+import com.pathplanner.lib.path.PathConstraints;
+import com.pathplanner.lib.path.PathPlannerPath;
+import com.pathplanner.lib.path.PathPlannerPath.EndTolerance;
+import frc.robot.Constants;
+import frc.robot.field.FieldNavigationGrid;
+import frc.robot.robotstate.PoseState;
+import frc.robot.subsystems.drive.Drive;
+import java.util.Optional;
+import java.util.function.BooleanSupplier;
+import org.littletonrobotics.junction.Logger;
+import org.wpilib.fields.Field;
+import org.wpilib.tunable.TunableDouble;
+import org.wpilib.tunable.Tunables;
+
+public final class PathPlannerBridge implements AutoCloseable {
+  public static final EndTolerance FOLLOWER_TOLERANCE = new EndTolerance(.005, Math.toRadians(1.5));
+
+  private final AutoBindings bindings = new AutoBindings();
+  private final Drive drive;
+  private final PoseState poseState;
+  private final Field field;
+  private final FieldNavigationGrid grid;
+  private final PathConstraints limits;
+  private final TunableDouble translationKp = Tunables.addDouble("Pathfinding/KpXy", 5);
+  private final TunableDouble headingKp = Tunables.addDouble("Pathfinding/KpHeading", 5);
+
+  public PathPlannerBridge(
+      Drive drive, PoseState poseState, Field field, FieldNavigationGrid grid) {
+    this.drive = drive;
+    this.poseState = poseState;
+    this.field = field;
+    this.grid = grid;
+    limits = navigationLimits(drive);
+  }
+
+  public Drive drive() {
+    return drive;
+  }
+
+  public PoseState poseState() {
+    return poseState;
+  }
+
+  public Field field() {
+    return field;
+  }
+
+  public FieldNavigationGrid grid() {
+    return grid;
+  }
+
+  public PathConstraints pathConstraints() {
+    return limits;
+  }
+
+  /** 只指定平移上限时，沿用本车的角速度和角加速度。 */
+  public PathConstraints pathConstraints(double metersPerSecond) {
+    if (metersPerSecond <= 0 || !Double.isFinite(metersPerSecond)) {
+      throw new IllegalArgumentException("Speed limit must be finite and positive");
+    }
+    return new PathConstraints(
+        Math.min(limits.maxVelocityMPS(), metersPerSecond),
+        limits.maxAngularVelocityRadPerSec(),
+        limits.maxAngularAccelerationRadPerSecSq());
+  }
+
+  /** 单轴上限由轮速、地面摩擦和轮力共同决定。组合运动仍由轮组生成器约束。 */
+  private static PathConstraints navigationLimits(Drive drive) {
+    var model = drive.driveModel();
+    var config = drive.robotConfig();
+    var module = config.moduleConfig;
+    double torque = module.driveMotor.getTorque(module.driveCurrentLimit) - module.torqueLoss;
+    double force = Math.min(config.maxTorqueFriction, torque) / module.wheelRadiusMeters;
+    double speed = Math.min(model.maxVelocity(), module.maxDriveVelocityMPS);
+    double omega = model.maxOmega();
+    double moment = 0;
+    for (double radius : config.modulePivotDistance) {
+      omega = Math.min(omega, module.maxDriveVelocityMPS / radius);
+      moment += force * radius;
+    }
+    return new PathConstraints(speed, omega, moment / config.MOI);
+  }
+
+  /** 命令只在启动时取一次。调参输入由 AdvantageKit 原生 Tunable 后端记录和恢复。 */
+  public Optional<PathFollowerGains> followerGains() {
+    double xy = translationKp.get();
+    double heading = headingKp.get();
+    Logger.recordOutput("Pathfinding/KpXy", xy);
+    Logger.recordOutput("Pathfinding/KpHeading", heading);
+    boolean validXY = xy > 0 && Double.isFinite(xy);
+    boolean validHeading = heading > 0 && Double.isFinite(heading);
+    if (!validXY || !validHeading) {
+      return Optional.empty();
+    }
+    return Optional.of(
+        new PathFollowerGains(
+            new PIDConstants(xy, 0, 0),
+            PathFollowerGains.DEFAULT.crossTrack(),
+            new PIDConstants(heading, 0, 0)));
+  }
+
+  /** 每趟读取调参后的增益，原生 Motion 独占轮组生成和路径跟随。 */
+  public PathPlannerCommands commands(PathFollowerGains gains, BooleanSupplier allowed) {
+    var config =
+        SwerveDriveConfig.builder(drive.robotConfig())
+            .odometry(poseState::getPose, drive::resetPose)
+            .robotRelativeSpeeds(poseState::getVelocity)
+            .moduleVelocities(drive::moduleVelocities)
+            .output(
+                setpoint -> {
+                  // 子命令可能在外层取消后才发出最后一次轮组请求，不能覆盖停车或接管。
+                  if (allowed.getAsBoolean()) {
+                    drive.runSetpoint(setpoint);
+                  }
+                })
+            .maxSteerVelocity(drive.driveModel().maxSteerRate())
+            .loopPeriod(Constants.LOOP_PERIOD_SECONDS)
+            .followerGains(gains)
+            .build();
+    return new PathPlannerCommands(config, bindings, drive);
+  }
+
+  /** 按住对位还需按手柄限加速度，直接取跟随器的车体速度。 */
+  public PathFollower newFollower(PathPlannerPath path, PathFollowerGains gains) {
+    var robotConfig = drive.robotConfig();
+    return new PathFollower(
+        path,
+        poseState.getPose(),
+        poseState.getVelocity(),
+        bindings::condition,
+        bindings.pathEvents(),
+        gains,
+        Constants.LOOP_PERIOD_SECONDS,
+        robotConfig.maxBrakingAcceleration(),
+        robotConfig.moduleConfig,
+        drive.driveModel().maxSteerRate());
+  }
+
+  @Override
+  public void close() {
+    translationKp.close();
+    headingKp.close();
+  }
+}

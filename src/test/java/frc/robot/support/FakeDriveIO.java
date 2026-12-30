@@ -19,6 +19,10 @@ public final class FakeDriveIO implements DriveIO {
   public Pose2d pose = Pose2d.ZERO;
   public ChassisVelocities measuredVelocity = new ChassisVelocities();
   public ChassisVelocities requestedVelocity = new ChassisVelocities();
+  public double batteryVolts = 12;
+  public SwerveModuleVelocity[] targets;
+  public double[] forceX;
+  public double[] forceY;
   public boolean connected = true;
   public boolean odometryValid = true;
   public boolean deviceReset;
@@ -27,6 +31,7 @@ public final class FakeDriveIO implements DriveIO {
   public double timestampOffset;
   public int reads;
   public int velocityWrites;
+  public int movingWrites;
   public double distanceMeters;
 
   public int submissions;
@@ -43,6 +48,7 @@ public final class FakeDriveIO implements DriveIO {
 
   @Override
   public void updateInputs(DriveIOInputs inputs) {
+    inputs.batteryVolts = batteryVolts;
     inputs.pose = pose;
     inputs.velocity = measuredVelocity;
     inputs.moduleVelocities = kinematics.toSwerveModuleVelocities(measuredVelocity);
@@ -67,9 +73,26 @@ public final class FakeDriveIO implements DriveIO {
   }
 
   @Override
+  public void setVelocity(ChassisVelocities velocity) {
+    velocityWrites++;
+    requestedVelocity = velocity;
+    stopped = false;
+    locked = false;
+  }
+
+  @Override
   public void setModuleTargets(SwerveModuleVelocity[] targets, double[] x, double[] y) {
     velocityWrites++;
+    this.targets = targets;
+    forceX = x;
+    forceY = y;
     requestedVelocity = kinematics.toChassisVelocities(targets);
+    for (var target : targets) {
+      if (target.velocity != 0) {
+        movingWrites++;
+        break;
+      }
+    }
     stopped = false;
     locked = false;
   }

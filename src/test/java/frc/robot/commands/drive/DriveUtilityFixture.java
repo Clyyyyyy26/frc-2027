@@ -5,6 +5,9 @@ package frc.robot.commands.drive;
 import static org.junit.jupiter.api.Assertions.*;
 
 import frc.robot.Constants;
+import frc.robot.field.FieldDefinition;
+import frc.robot.field.FieldNavigationGrid;
+import frc.robot.pathplanning.PathPlannerBridge;
 import frc.robot.robotstate.PoseState;
 import frc.robot.subsystems.drive.Drive;
 import frc.robot.subsystems.drive.DriveConfig;
@@ -14,13 +17,16 @@ import java.util.function.Consumer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.wpilib.command3.Scheduler;
-import org.wpilib.driverstation.internal.DriverStationBackend;
+import org.wpilib.driverstation.RobotState;
 import org.wpilib.hardware.hal.HAL;
 import org.wpilib.hardware.hal.RobotMode;
+import org.wpilib.math.kinematics.ChassisVelocities;
 import org.wpilib.math.kinematics.SwerveModuleVelocity;
 import org.wpilib.simulation.DriverStationSim;
 import org.wpilib.simulation.SimHooks;
 import org.wpilib.system.Timer;
+import org.wpilib.tunable.MockTunableBackend;
+import org.wpilib.tunable.TunableRegistry;
 
 abstract class DriveUtilityFixture {
   static class Sensors implements DriveIO {
@@ -38,6 +44,11 @@ abstract class DriveUtilityFixture {
     void sample(DriveIOInputs in) {}
 
     @Override
+    public void setVelocity(ChassisVelocities velocity) {
+      odometry.setVelocity(velocity);
+    }
+
+    @Override
     public void setModuleTargets(SwerveModuleVelocity[] targets, double[] x, double[] y) {
       odometry.setModuleTargets(targets, x, y);
     }
@@ -51,12 +62,14 @@ abstract class DriveUtilityFixture {
   final Scheduler scheduler = Scheduler.getDefault();
   final PoseState pose = new PoseState(Timer::getTimestamp);
   Drive drive;
+  PathPlannerBridge paths;
 
   @BeforeAll
   static void hal() {
     assertTrue(HAL.initialize());
+    TunableRegistry.registerBackend("/Pathfinding", new MockTunableBackend());
 
-    DriverStationBackend.observeUserProgramStarting();
+    RobotState.observeUserProgramStarting();
   }
 
   void startUtility(Sensors sensors) {
@@ -70,9 +83,16 @@ abstract class DriveUtilityFixture {
     tick();
   }
 
+  void useGrid(FieldNavigationGrid grid) {
+    paths = new PathPlannerBridge(drive, pose, FieldDefinition.PRACTICE.loadField(), grid);
+  }
+
   @AfterEach
   void close() {
     scheduler.cancelAll();
+    if (paths != null) {
+      paths.close();
+    }
     drive.close();
     DriverStationSim.setEnabled(false);
     DriverStationSim.notifyNewData();

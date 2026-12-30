@@ -1,84 +1,88 @@
-// 三桩只提供一组普通编辑点。用四张实际地图核对起步和门序。
-// 从实测起点建轨，核对固定的车头角、位置和底盘约束。
+// 按实体放线核对四场的具名位置、车头和两个端点偏置。
+// 三桩顺序用整车场景独立核对，点间直线另查现有栅格。
 package frc.robot.opmode.auto;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import frc.robot.field.FieldConstants;
+import frc.robot.field.FieldDefinition;
 import frc.robot.field.NavigationFixture;
-import frc.robot.pathplanning.execution.MotionChecks;
-import frc.robot.pathplanning.input.ChoreoWaypoints;
-import frc.robot.pathplanning.input.ChoreoWaypoints.Point;
-import frc.robot.pathplanning.input.NavigationGrid;
-import frc.robot.pathplanning.planner.PathfindingRig;
-import frc.robot.pathplanning.planner.RoutePlanner.PlanningStatus;
-import frc.robot.pathplanning.planner.TrajectorySegment;
+import java.awt.geom.Line2D;
 import java.util.List;
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
-import org.wpilib.hardware.hal.HAL;
 import org.wpilib.math.geometry.Pose2d;
 import org.wpilib.math.geometry.Rotation2d;
-import org.wpilib.math.kinematics.ChassisVelocities;
+import org.wpilib.math.geometry.Translation2d;
 
 class PracticeThreePostOpModeTest {
-  @BeforeAll
-  static void hal() {
-    HAL.initialize();
-  }
-
-  private final NavigationGrid grid = NavigationFixture.practice();
-  private final PathfindingRig rig = new PathfindingRig(grid);
-  private final List<Point> points = ChoreoWaypoints.load(PracticeThreePostOpMode.NAME);
-
   @Test
-  void selectedMapChecksTheSameEditorPoints() {
-    for (var year : List.of("2024", "2025", "2026")) {
-      var map = NavigationFixture.load(year, year);
-
-      assertTrue(map.ready());
-      assertFalse(map.isCellFree(points.get(3).pose().getTranslation()));
-      var origin = new Pose2d(2.25, 4.05, Rotation2d.ZERO);
-      var motion = new MotionChecks(map);
-      assertTrue(map.isCellFree(origin.getTranslation()));
-      assertFalse(motion.canStart(origin, new ChassisVelocities(), points));
+  void marksMatchTheCourseMeasuredFromTheBlueWall() {
+    for (var field : FieldDefinition.values()) {
+      var layout = field.loadField();
+      double x = layout.getFieldLength() / 2 - 2;
+      double y = layout.getFieldWidth() / 2 - 5;
+      var p = FieldConstants.threePostMarks(field);
+      assertEquals(new Pose2d(x + .92, y, Rotation2d.fromDegrees(-90)), p.aLeft());
+      assertEquals(new Pose2d(x, y - 1, Rotation2d.PI), p.aTop());
+      assertEquals(new Pose2d(x - 1, y, Rotation2d.fromDegrees(90)), p.aRight());
+      assertEquals(new Pose2d(x, y + 1, Rotation2d.ZERO), p.aBottom());
+      assertEquals(new Pose2d(x - 2, y + 1, Rotation2d.PI), p.bBottom());
+      assertEquals(new Pose2d(x - 3, y, Rotation2d.fromDegrees(-90)), p.bRight());
+      assertEquals(new Pose2d(x - 2, y - 1, Rotation2d.ZERO), p.bTop());
+      assertEquals(new Pose2d(x - 4, y - 1, Rotation2d.PI), p.cTop());
+      assertEquals(new Pose2d(x - 4.92, y, Rotation2d.fromDegrees(90)), p.cRight());
+      assertEquals(new Pose2d(x - 4, y + 1, Rotation2d.ZERO), p.cBottom());
     }
   }
 
   @Test
-  void threePostPlansFromMeasuredStartAndKeepsAllGates() {
-    var planner = rig.planner;
-
-    var start = new Pose2d(1.2, 4, Rotation2d.ZERO);
-    var zero = new ChassisVelocities();
-    assertTrue(new MotionChecks(grid).canStart(start, zero, points));
-    planner.startPathSearch(start, points);
-
-    for (int i = 0; i < points.size(); i++) {
-      assertEquals(i + 1, rig.submitted);
-      rig.offerLeg();
-      assertEquals(PlanningStatus.IN_PROGRESS, planner.advancePlanning(start, zero));
+  void allMarksAreClearButThePostsAndShortcutsAreNot() {
+    var grid = NavigationFixture.practice();
+    var p = FieldConstants.threePostMarks(FieldDefinition.PRACTICE);
+    var perimeter =
+        List.of(
+            p.aLeft(),
+            p.aTopLeft(),
+            p.aTop(),
+            p.aTopRight(),
+            p.aRight(),
+            p.aBottomRight(),
+            p.aBottom(),
+            p.aBottomLeft(),
+            p.bBottomLeft(),
+            p.bBottom(),
+            p.bBottomRight(),
+            p.bRight(),
+            p.bTopRight(),
+            p.bTop(),
+            p.bTopLeft(),
+            p.cTopLeft(),
+            p.cTop(),
+            p.cTopRight(),
+            p.cRight(),
+            p.cBottomRight(),
+            p.cBottom());
+    for (var mark : perimeter) {
+      assertTrue(grid.isCellFree(mark.getTranslation()), mark.toString());
     }
+    for (double x : List.of(6.259, 4.259, 2.259)) {
+      assertFalse(grid.isCellFree(new Translation2d(x, -.9785)));
+      assertFalse(grid.isSegmentFree(new Translation2d(x, -1.9785), new Translation2d(x, .0215)));
+    }
+    assertFalse(grid.isSegmentFree(p.aLeft().getTranslation(), p.aTop().getTranslation()));
+    assertFalse(grid.isSegmentFree(p.cRight().getTranslation(), p.cBottom().getTranslation()));
+  }
 
-    var plan = assertInstanceOf(TrajectorySegment.class, planner.advancePlanning(start, zero));
-
-    assertEquals(start, plan.poses()[0]);
-    assertEquals(16, plan.gates().size());
-
-    var headings = List.of(90, 0, -90, 0, 90, 180, -90, -180, 90, 0, -90, 0, 90, 0, -90, -180);
-    var poses = List.of(plan.poses());
-    int next = 0;
-    for (var gate : plan.gates()) {
-      var point = points.get(gate.number() - 1);
-      assertTrue(point.face());
-      assertEquals(Double.MAX_VALUE, point.maxSpeed());
-      assertEquals(Double.MAX_VALUE, point.maxAccel());
-      assertEquals(
-          Rotation2d.fromDegrees(headings.get(gate.number() - 1)), point.pose().getRotation());
-
-      int offset = poses.subList(next, poses.size()).indexOf(point.pose());
-      assertTrue(offset >= 0, point::toString);
-      next += offset + 1;
-      assertEquals(point.pose().getRotation(), plan.sample(gate.timeSeconds()).pose.getRotation());
+  @Test
+  void firstTurnClearsThePhysicalPostEvenWhereTheWholeGridCellIsNotFree() {
+    var p = FieldConstants.threePostMarks(FieldDefinition.PRACTICE);
+    var diagonal = p.aTopLeft();
+    assertEquals(1, diagonal.getTranslation().getDistance(new Translation2d(6.259, -.9785)), 1e-9);
+    // followPath 沿给定弦线跟随。首段穿过的边缘格并非整格可通行，按实体量距。
+    for (var end : List.of(p.aLeft(), p.aTop())) {
+      double distance =
+          Line2D.ptSegDist(end.getX(), end.getY(), diagonal.getX(), diagonal.getY(), 6.259, -.9785);
+      assertTrue(distance >= .12 + .913872 / Math.sqrt(2) + .05);
     }
   }
 }

@@ -22,6 +22,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.OptionalDouble;
 import java.util.function.BooleanSupplier;
+import org.wpilib.math.kinematics.ChassisVelocities;
 import org.wpilib.math.kinematics.SwerveModuleVelocity;
 import org.wpilib.system.RobotController;
 import org.wpilib.system.Timer;
@@ -44,6 +45,11 @@ public class DriveIOPhoenix implements DriveIO {
   private final double clockOffset;
   private final ArrayDeque<Sample> samples = new ArrayDeque<>();
   private final List<BooleanSupplier> resetCheckers = new ArrayList<>();
+  private final SwerveRequest.ApplyRobotVelocity velocityRequest =
+      new SwerveRequest.ApplyRobotVelocity()
+          .withDriveRequestType(SwerveModule.DriveRequestType.Velocity)
+          .withSteerRequestType(SwerveModule.SteerRequestType.Position)
+          .withDesaturateWheelVelocities(true);
   private final SwerveRequest.Idle idle = new SwerveRequest.Idle();
   private final CANBus canBus;
   private final TalonFXPower[] motors = new TalonFXPower[8];
@@ -61,7 +67,7 @@ public class DriveIOPhoenix implements DriveIO {
   DriveIOPhoenix(
       TalonFXLimitWriter limitWriter,
       DriveConfig config,
-      SwerveDrivetrainConstants constants,
+      SwerveDrivetrainConstants<?> constants,
       SwerveModuleConstants<?, ?, ?>... modules) {
     this.config = config;
     canBus = constants.Network;
@@ -90,9 +96,9 @@ public class DriveIOPhoenix implements DriveIO {
   }
 
   private void configureSignals() {
-    resetCheckers.add(drivetrain.getPigeon2().getResetOccurredChecker());
+    resetCheckers.add(drivetrain.getPigeon().getResetOccurredChecker());
 
-    raw[8] = drivetrain.getPigeon2().getYaw(false);
+    raw[8] = drivetrain.getPigeon().getYaw(false);
 
     for (int i = 0; i < 4; i++) {
       var m = drivetrain.getModule(i);
@@ -211,7 +217,7 @@ public class DriveIOPhoenix implements DriveIO {
   }
 
   private void readModuleStatus(DriveIOInputs in) {
-    boolean connected = drivetrain.getPigeon2().isConnected();
+    boolean connected = drivetrain.getPigeon().isConnected();
     boolean reset = false;
 
     for (var checker : resetCheckers) {
@@ -317,6 +323,11 @@ public class DriveIOPhoenix implements DriveIO {
   }
 
   @Override
+  public void setVelocity(ChassisVelocities velocity) {
+    drivetrain.setControl(velocityRequest.withVelocity(velocity));
+  }
+
+  @Override
   public void setModuleTargets(SwerveModuleVelocity[] targets, double[] x, double[] y) {
     drivetrain.setControl(new ModuleRequest(targets, x, y, config.drive().proLicensed()));
   }
@@ -340,10 +351,10 @@ public class DriveIOPhoenix implements DriveIO {
 
   @Override
   public void characterize(double volts, boolean steer) {
-    SwerveRequest request = new SwerveRequest.SysIdSwerveTranslation().withVolts(volts);
+    SwerveRequest request = new SwerveRequest.SysIdSwerveTranslation().withVoltage(volts);
 
     if (steer) {
-      request = new SwerveRequest.SysIdSwerveSteerGains().withVolts(volts);
+      request = new SwerveRequest.SysIdSwerveSteerGains().withVoltage(volts);
     }
 
     drivetrain.setControl(request);

@@ -5,12 +5,54 @@ package frc.robot.subsystems.drive;
 import static com.ctre.phoenix6.swerve.SwerveModuleConstants.ClosedLoopOutputType.Voltage;
 import static org.junit.jupiter.api.Assertions.*;
 
+import com.pathplanner.lib.util.DriveFeedforwards;
+import com.pathplanner.lib.util.swerve.SwerveSetpoint;
+import com.pathplanner.lib.util.swerve.SwerveSetpointGenerator;
 import frc.robot.Constants.Mode;
 import frc.robot.generated.TunerConstants6766;
+import frc.robot.robotstate.PoseState;
+import frc.robot.support.FakeDriveIO;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.wpilib.hardware.hal.HAL;
+import org.wpilib.math.geometry.Pose2d;
+import org.wpilib.math.kinematics.ChassisVelocities;
+import org.wpilib.system.Timer;
 
 class DriveControlTest {
+  @Test
+  void velocityAndNativeWheelTargetsTakeSeparateOutputPaths() {
+    assertTrue(HAL.initialize());
+    for (var config : List.of(DriveConfig.combatA(), DriveConfig.combatB())) {
+      var io = new FakeDriveIO();
+      var state = new PoseState(Timer::getTimestamp);
+      try (var drive = new Drive(io, config, () -> false, Timer::getTimestamp, state)) {
+        drive.readInputs();
+        drive.resetPose(Pose2d.ZERO);
+        double max = config.drive().maxVelocity();
+        drive.runVelocity(new ChassisVelocities(max, 0, 0));
+        drive.runVelocity(new ChassisVelocities(max, max, 0));
+        assertEquals(max / Math.sqrt(2), io.requestedVelocity.vx, 1e-9);
+        assertEquals(io.requestedVelocity.vx, io.requestedVelocity.vy, 1e-9);
+        assertNull(io.targets);
+        var turn = new ChassisVelocities(.7, 1.2, 2.5);
+        drive.runVelocity(turn);
+        assertEquals(turn.discretize(.010), io.requestedVelocity);
+
+        var wheels = drive.moduleVelocities();
+        var rest = new SwerveSetpoint(state.getVelocity(), wheels, DriveFeedforwards.zeros(4));
+        var generator =
+            new SwerveSetpointGenerator(drive.robotConfig(), config.drive().maxSteerRate());
+        var step = generator.generateSetpoint(rest, new ChassisVelocities(1, 0, 0), .010);
+        drive.runSetpoint(step);
+        assertSame(step.moduleStates(), io.targets);
+        assertArrayEquals(step.feedforwards().robotRelativeForcesXNewtons(), io.forceX, 1e-9);
+        assertArrayEquals(step.feedforwards().robotRelativeForcesYNewtons(), io.forceY, 1e-9);
+        assertEquals(4, io.velocityWrites);
+      }
+    }
+  }
+
   @Test
   void onlyTheSelectedVehicleCanCreateModules() {
     var a = DriveConfig.combatA();

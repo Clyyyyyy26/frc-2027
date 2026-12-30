@@ -58,9 +58,29 @@
                     }
                   },
                   {
+                    "type": "trajectory",
+                    "logKey": "/RealOutputs/Pathfinding/Waypoints",
+                    "logType": "Pose2d[]",
+                    "visible": true,
+                    "options": {
+                      "color": "#00bcbc",
+                      "size": "normal"
+                    }
+                  },
+                  {
                     "type": "cone",
-                    "logKey": "/RealOutputs/Pathfinding/TargetPose",
+                    "logKey": "/RealOutputs/Pathfinding/GoalPose",
                     "logType": "Pose2d",
+                    "visible": true,
+                    "options": {
+                      "color": "#ff8c00",
+                      "position": "center"
+                    }
+                  },
+                  {
+                    "type": "cone",
+                    "logKey": "/RealOutputs/Pathfinding/ResolvedGoal",
+                    "logType": "Pose2d[]",
                     "visible": true,
                     "options": {
                       "color": "#ff00ff",
@@ -89,12 +109,12 @@
             },
             {
               "type": 1,
-              "title": "轨迹进度（秒）与灯效",
+              "title": "车体前向指令与灯效",
               "controller": {
                 "leftSources": [
                   {
-                    "type": "smooth",
-                    "logKey": "/RealOutputs/Pathfinding/Phase",
+                    "type": "stepped",
+                    "logKey": "/RealOutputs/Drive/CommandedVelocity/vx",
                     "logType": "Number",
                     "visible": true,
                     "options": {

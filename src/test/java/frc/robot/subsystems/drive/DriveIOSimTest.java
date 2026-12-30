@@ -20,15 +20,16 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
-import org.wpilib.driverstation.internal.DriverStationBackend;
+import org.wpilib.driverstation.RobotState;
 import org.wpilib.hardware.hal.HAL;
 import org.wpilib.hardware.hal.RobotMode;
 import org.wpilib.math.geometry.Pose2d;
 import org.wpilib.math.geometry.Rotation2d;
+import org.wpilib.math.kinematics.ChassisVelocities;
 import org.wpilib.math.kinematics.SwerveModuleVelocity;
 import org.wpilib.simulation.BatterySim;
 import org.wpilib.simulation.DriverStationSim;
-import org.wpilib.simulation.RoboRioSim;
+import org.wpilib.simulation.SystemcoreSim;
 import org.wpilib.system.Timer;
 
 class DriveIOSimTest {
@@ -45,7 +46,7 @@ class DriveIOSimTest {
   static void hal() {
     assertTrue(HAL.initialize());
 
-    DriverStationBackend.observeUserProgramStarting();
+    RobotState.observeUserProgramStarting();
 
     // 在本组第一次装配前取值，避免后执行的用例读到已被改写的配置。
     originalSettings = hardwareSettings();
@@ -293,13 +294,13 @@ class DriveIOSimTest {
       var inputs = new DriveIO.DriveIOInputs();
       awaitFreshSamples(io, inputs);
 
-      assertEquals(90, inputs.rawHeading.getDegrees(), 2);
+      assertEquals(-90, inputs.rawHeading.getDegrees(), 2);
 
       Unmanaged.feedEnable(1);
       Timer.delay(0.1);
       drive.readInputs();
 
-      // 陀螺仪读数停在 90°：重置后估计航向以目标位姿为准，读数没有被当成一次转向。
+      // 场地朝向 90° 时陀螺仪读数停在 −90°：重置后估计航向以目标位姿为准，读数没有被当成一次转向。
       drive.resetPose(new Pose2d(4, 3, Rotation2d.ZERO));
       awaitFreshSamples(io, new DriveIO.DriveIOInputs());
       drive.readInputs();
@@ -308,7 +309,7 @@ class DriveIOSimTest {
       Timer.delay(.05);
       io.updateInputs(inputs);
 
-      assertEquals(90, inputs.rawHeading.getDegrees(), 2);
+      assertEquals(-90, inputs.rawHeading.getDegrees(), 2);
       assertEquals(2, rig.pose().getX(), .001);
       assertEquals(2, rig.pose().getY(), .001);
       assertEquals(90, rig.pose().getRotation().getDegrees(), .1);
@@ -480,7 +481,7 @@ class DriveIOSimTest {
   @Tag("drive")
   @Test
   void simulatedSupplyLimitsTopSpeedButStillTracksLowSpeed() {
-    double original = RoboRioSim.getVInVoltage();
+    double original = SystemcoreSim.getVInVoltage();
 
     try (var io = new DriveIOSim(DriveConfig.combatA(), writer);
         var rig = new DriveRig(io, Pose2d.ZERO)) {
@@ -501,23 +502,20 @@ class DriveIOSimTest {
       System.out.printf("实测模拟车速 9 V %.3f / 12 V %.3f m/s%n", loaded, unloaded);
       assertTrue(loaded > 2 && loaded < unloaded - .4);
     } finally {
-      RoboRioSim.setVInVoltage(original);
+      SystemcoreSim.setVInVoltage(original);
     }
   }
 
   private static double topSpeed(
       DriveRig rig, DriveIOSim io, DriveIO.DriveIOInputs inputs, double amps) {
     double expected = BatterySim.calculateDefaultBatteryLoadedVoltage(amps);
-    RoboRioSim.setVInVoltage(expected);
-    var targets = new SwerveModuleVelocity[4];
-    Arrays.setAll(targets, i -> new SwerveModuleVelocity(1, Rotation2d.ZERO));
-    io.setModuleTargets(targets, new double[4], new double[4]);
+    SystemcoreSim.setVInVoltage(expected);
+    io.setVelocity(new ChassisVelocities(1, 0, 0));
     awaitWheelSpeeds(io, inputs, .8, 1.2, 3);
 
     assertTrue(allWheelsWithin(inputs, .8, 1.2), Arrays.toString(inputs.moduleVelocities));
 
-    Arrays.setAll(targets, i -> new SwerveModuleVelocity(5.21, Rotation2d.ZERO));
-    io.setModuleTargets(targets, new double[4], new double[4]);
+    io.setVelocity(new ChassisVelocities(5.21, 0, 0));
 
     // 以车身速度的稳定窗口比较电压影响，不能只看空转轮速。
     double last = Double.NaN;
@@ -565,9 +563,7 @@ class DriveIOSimTest {
         var rig = new DriveRig(io, Pose2d.ZERO, true)) {
       var inputs = new DriveIO.DriveIOInputs();
       awaitFreshSamples(io, inputs);
-      var targets = new SwerveModuleVelocity[4];
-      Arrays.setAll(targets, i -> new SwerveModuleVelocity(1, Rotation2d.ZERO));
-      io.setModuleTargets(targets, new double[4], new double[4]);
+      io.setVelocity(new ChassisVelocities(1, 0, 0));
 
       for (int i = 0; i < 50; i++) {
         Unmanaged.feedEnable(.5);
