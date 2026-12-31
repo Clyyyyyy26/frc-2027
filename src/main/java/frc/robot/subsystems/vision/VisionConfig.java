@@ -103,7 +103,21 @@ public record VisionConfig(String id, List<Camera> cameras) {
   }
 
   public static VisionConfig combatA() {
-    return create("6766-A");
+    // 2026-12-30 6766 实车单相机（DECXIN Camera，PhotonVision 设备名 "Front_Right"，1280x720）：
+    // 整车 73.6 x 73.6 cm（半长/半宽 0.368 m）：
+    //   X = +0.368 + 0.040 = +0.408 m（车最前边再往前突出 4 cm）
+    //   Y = 0.395 - 0.368  = +0.027 m（从右往左 39.5 cm -> 中心偏左 2.7 cm）
+    //   Z = +0.176 m（离地 17.6 cm）
+    //   Roll = 180°（网页 180° 未生效，代码外参倒装补偿）、Pitch = -15°（上仰）、Yaw = 0°（正前）
+    return new VisionConfig(
+        "6766-A",
+        List.of(
+            new Camera(
+                "front",
+                Backend.PHOTONVISION,
+                "Front_Right",
+                new Transform3d(
+                    0.408, 0.027, 0.176, new Rotation3d(Math.PI, Math.toRadians(-15.0), 0.0)))));
   }
 
   public static VisionConfig combatB() {
