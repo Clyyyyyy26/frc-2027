@@ -66,7 +66,7 @@ jobs:
 
       # 所有改动跑 A+C。build 已包含物理库的 check 和独立样车 passage。
       - name: Build and run required and specialist tests
-        run: ./gradlew build :simChecks -PtestTier=withSpecial --continue
+        run: ./gradlew --max-workers=1 build :simChecks -PtestTier=withSpecial --continue
 
       - name: Upload test reports on failure
         if: failure()
