@@ -3,8 +3,12 @@
 package combata.logging;
 
 import combata.world.PhysicsLoop;
+import combata.world.PhysicsLoop.Sample;
 import combata.world.PhysicsLoop.Snapshot;
+import combata.world.WorldAssembly;
 import combata.world.WorldOptions;
+import combata.world.WorldOptions.Exercise;
+import java.util.List;
 import org.frcsim.physics.MujocoWorld;
 import org.frcsim.physics.MujocoWorld.Contact;
 import org.frcsim.physics.MujocoWorld.Phase;
@@ -17,15 +21,17 @@ import org.wpilib.system.Timer;
 
 public final class WorldLog {
   private final ChassisLog chassisLog;
+  private final ChassisSpec impactSpec;
   private int hitCount;
   private double lastContact = -1;
   private Pose3d[] contactMarker = {};
 
-  public WorldLog(ChassisSpec chassis, boolean detail) {
-    chassisLog = new ChassisLog(chassis, detail);
-  }
+  public WorldLog(WorldOptions options, WorldAssembly scene) {
+    var spec = scene.spec();
+    chassisLog = new ChassisLog(spec, options.exercise() == Exercise.RAMP);
+    impactSpec = scene.impactSpec();
+    FieldLog.record(scene.layout(), scene.field());
 
-  public static void start(WorldOptions options, ChassisSpec spec) {
     String key = "Simulation/Run/";
     Logger.recordOutput(key + "Engine", "MuJoCo");
     Logger.recordOutput(key + "Version", MujocoWorld.version());
@@ -45,15 +51,15 @@ public final class WorldLog {
     Logger.recordOutput(key + "WheelWearMm", options.tires().wearMm());
     Logger.recordOutput(key + "FrameClearanceMm", options.frameClearanceMm());
 
-    Logger.recordOutput(key + "SteerInertia", spec.steerInertia());
-    Logger.recordOutput(key + "SteerDragNm", spec.steerDragNm());
-    Logger.recordOutput(key + "Tire", spec.tire().toString());
+    Logger.recordOutput(key + "SteerInertia", spec.steering().inertia());
+    Logger.recordOutput(key + "SteerDragNm", spec.steering().dragNm());
+    Logger.recordOutput(key + "Tire", spec.wheelDynamics().tire().toString());
     Logger.recordOutput(key + "Underbody", "MK5n 角板与梁几何估计");
 
     System.out.println("MuJoCo " + MujocoWorld.version() + " / combat-a / " + options);
   }
 
-  public void record(Snapshot snapshot, Pose3d pose) {
+  public void record(Snapshot snapshot, Pose3d robotPose, Pose3d impactPose) {
     var batch = snapshot.current();
     var current = batch.last();
     var samples = snapshot.steps();
@@ -64,7 +70,7 @@ public final class WorldLog {
         "Simulation/Physics/AgeSeconds", Timer.getMonotonicTimestamp() - batch.timestamp());
     var solveMs = snapshot.solveMs().stream().mapToDouble(Double::doubleValue).toArray();
     Logger.recordOutput("Simulation/Physics/SolveMs", solveMs);
-    chassisLog.record(batch, samples, pose);
+    chassisLog.record(batch, samples, robotPose);
     var nativeMs = snapshot.nativeMs().stream().mapToDouble(Double::doubleValue).toArray();
     Logger.recordOutput("Simulation/Physics/NativeMs", nativeMs);
     Logger.recordOutput("Simulation/Physics/TimingMs", timings);
@@ -74,6 +80,13 @@ public final class WorldLog {
     Logger.recordOutput("Simulation/Physics/Overflow", snapshot.overflow());
     Logger.recordOutput("Simulation/Physics/Steps", samples.size());
 
+    recordContacts(samples, current.time());
+    if (current.impact() != null) {
+      ImpactLog.record(impactSpec, current.impact(), impactPose);
+    }
+  }
+
+  private void recordContacts(List<Sample> samples, double now) {
     var contacts = samples.stream().flatMap(sample -> sample.contacts().stream()).toList();
     hitCount += (int) contacts.stream().filter(c -> c.phase() == Phase.BEGIN).count();
     Logger.recordOutput("Simulation/Arena/ContactCount", hitCount);
@@ -92,7 +105,7 @@ public final class WorldLog {
           };
     }
 
-    if (contactMarker.length > 0 && current.time() - lastContact > .30) {
+    if (contactMarker.length > 0 && now - lastContact > .30) {
       contactMarker = new Pose3d[0];
     }
 

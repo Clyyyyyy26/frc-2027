@@ -8,6 +8,7 @@ import com.pathplanner.lib.util.swerve.SwerveSetpoint;
 import frc.robot.Constants;
 import frc.robot.robotstate.PoseState;
 import frc.robot.robotstate.PowerState;
+import frc.robot.subsystems.drive.DriveConfig.DriveLimits;
 import frc.robot.subsystems.drive.DriveConfig.DriveModel;
 import frc.robot.subsystems.power.PowerManager.Load;
 import frc.robot.subsystems.vision.VisionObservation;
@@ -78,27 +79,26 @@ public final class Drive implements Mechanism, AutoCloseable {
     this.poseState = poseState;
     this.poseEstimator = new DrivePoseEstimator(config, clock, disabled);
 
-    robotConfig = robotConfig(config.drive());
-  }
-
-  /** 跟随与轮组生成共用此车模。按 12 V 标定轮速反推新接口要求的摩擦电流。 */
-  public static RobotConfig robotConfig(DriveModel model) {
-    var motor = DCMotor.getKrakenX60Foc(1).withReduction(model.driveRatio());
-    double wheelRate = model.maxModuleVelocity() / model.wheelRadiusMeters();
-    double frictionCurrent =
-        Math.clamp(motor.getCurrent(wheelRate, 12), 0, model.slipCurrentAmps());
+    // 跟随与轮组生成共用此车模。按 12 V 标定轮速反推摩擦电流。
+    var model = config.model();
+    var calibration = model.module();
+    var motor = DCMotor.getKrakenX60Foc(1).withReduction(calibration.driveRatio());
+    double wheelRadiansPerSecond = calibration.speedAt12Volts() / calibration.wheelRadiusMeters();
+    double frictionCurrentAmps =
+        Math.clamp(motor.getCurrent(wheelRadiansPerSecond, 12), 0, calibration.slipCurrentAmps());
     var module =
         new ModuleConfig(
-            model.wheelRadiusMeters(),
+            calibration.wheelRadiusMeters(),
             model.friction(),
             motor,
-            model.slipCurrentAmps(),
-            frictionCurrent);
-    return new RobotConfig(
-        model.massKg(), model.inertiaKgMetersSquared(), module, model.moduleTranslations());
+            calibration.slipCurrentAmps(),
+            frictionCurrentAmps);
+    robotConfig =
+        new RobotConfig(
+            model.massKg(), model.inertiaKgMetersSquared(), module, model.moduleTranslations());
   }
 
-  public RobotConfig robotConfig() {
+  public RobotConfig getRobotConfig() {
     return robotConfig;
   }
 
@@ -169,18 +169,19 @@ public final class Drive implements Mechanism, AutoCloseable {
       return;
     }
 
-    double norm = Math.hypot(requested.vx, requested.vy);
-    double scale = 1;
+    double translationSpeed = Math.hypot(requested.vx, requested.vy);
+    double translationScale = 1;
 
-    if (norm > config.drive().maxVelocity()) {
-      scale = config.drive().maxVelocity() / norm;
+    double maxVelocity = limits().maxVelocity();
+    if (translationSpeed > maxVelocity) {
+      translationScale = maxVelocity / translationSpeed;
     }
 
+    double maxOmega = limits().maxOmega();
+    double limitedOmega = Math.clamp(requested.omega, -maxOmega, maxOmega);
     var limited =
         new ChassisVelocities(
-            requested.vx * scale,
-            requested.vy * scale,
-            Math.clamp(requested.omega, -config.drive().maxOmega(), config.drive().maxOmega()));
+            requested.vx * translationScale, requested.vy * translationScale, limitedOmega);
 
     var commanded = limited.discretize(Constants.LOOP_PERIOD_SECONDS);
     io.setVelocity(commanded);
@@ -275,9 +276,13 @@ public final class Drive implements Mechanism, AutoCloseable {
     return poseEstimator.samplePose(timestamp).map(Pose2d::getRotation);
   }
 
-  /** 驱动模型：质量、几何、增益与限速；命令按此整形驾驶输入。 */
+  public DriveLimits limits() {
+    return config.limits();
+  }
+
+  /** 轮径标定需要轮位和传动参数。 */
   public DriveModel driveModel() {
-    return config.drive();
+    return config.model();
   }
 
   public void characterize(double volts, boolean steer) {

@@ -54,7 +54,8 @@ public final class Elevator implements Mechanism, AutoCloseable {
     this.io = io;
     this.config = config;
     this.enabled = enabled;
-    this.settleDebouncer = new Debouncer(config.settleSeconds(), Debouncer.DebounceType.RISING);
+    this.settleDebouncer =
+        new Debouncer(config.arrival().settleSeconds(), Debouncer.DebounceType.RISING);
   }
 
   public boolean isEnabled() {
@@ -93,38 +94,38 @@ public final class Elevator implements Mechanism, AutoCloseable {
   // ===== 基础命令：上层流程用这三个命令组装状态 =====
 
   /** 去某个位置（米）：推进复位后下发目标，停在目标上并稳定后结束；断连、复位超时或运动超时时零输出并停下，等上层流程取消。 */
-  public Command moveTo(double meters) {
+  public Command moveTo(double goalMeters) {
     return run(coroutine -> {
           fault = Fault.NONE;
-          startMotion();
+          motionComplete = false;
+          movableTime.restart();
+          // 新动作从未到位开始，不能继承上一次的稳定时间。
+          settleDebouncer.calculate(false);
 
           while (true) {
-            // 1. 测量：推进复位，检查断连和复位超时。
             if (!advanceReset()) {
               coroutine.park();
             }
-
             if (!inputs.initialized) {
-              // 复位没完成：位置读数不可信，不下发目标，也不累计可运动时间。
+              // 复位完成前不下发目标，也不累计可运动时间。
               movableTime.stop();
-            } else {
-              movableTime.start();
-
-              // 2. 写目标。
-              applyGoal(meters);
-
-              // 3. 判断完成条件：到位就结束；一直没到位就是运动超时。
-              if (atTarget(meters)) {
-                motionComplete = true;
-                return;
-              }
-
-              if (motionTimedOut(meters)) {
-                raiseFault(Fault.MOTION_TIMEOUT);
-                coroutine.park();
-              }
+              coroutine.yield();
+              continue;
             }
 
+            movableTime.start();
+            applyGoal(goalMeters);
+
+            // 按原始目标判断到位，每拍只推进一次稳定计时。
+            boolean withinTolerance = withinTarget(goalMeters);
+            if (settleDebouncer.calculate(withinTolerance)) {
+              motionComplete = true;
+              return;
+            }
+            if (!withinTolerance && movableTime.hasElapsed(config.arrival().timeoutSeconds())) {
+              raiseFault(Fault.MOTION_TIMEOUT);
+              coroutine.park();
+            }
             coroutine.yield();
           }
         })
@@ -138,7 +139,7 @@ public final class Elevator implements Mechanism, AutoCloseable {
 
           // 目标在复位完成时锁定为当时的位置；锁定之前不下发。
           boolean locked = false;
-          double target = 0.0;
+          double holdHeightMeters = 0.0;
 
           while (true) {
             if (!advanceReset()) {
@@ -147,11 +148,11 @@ public final class Elevator implements Mechanism, AutoCloseable {
 
             if (inputs.initialized) {
               if (!locked) {
-                target = inputs.positionMeters;
+                holdHeightMeters = inputs.positionMeters;
                 locked = true;
               }
 
-              applyGoal(target);
+              applyGoal(holdHeightMeters);
             }
 
             coroutine.yield();
@@ -200,11 +201,11 @@ public final class Elevator implements Mechanism, AutoCloseable {
   }
 
   /** 按请求的原始目标复核，避免把后续 hold 的锁定位置当成原来的目标。 */
-  public boolean stillAt(double meters) {
+  public boolean stillAt(double goalMeters) {
     return enabled.getAsBoolean()
         && inputs.initialized
         && faultReason() == Fault.NONE
-        && withinTarget(meters);
+        && withinTarget(goalMeters);
   }
 
   // ===== 基础命令共用的每周期步骤 =====
@@ -228,34 +229,17 @@ public final class Elevator implements Mechanism, AutoCloseable {
     return true;
   }
 
-  /** 进入一次运动时调用一次：可运动时间清零，稳定时间重新计算。 */
-  private void startMotion() {
-    motionComplete = false;
-    movableTime.restart();
-
-    // 送入一次“不在目标”，去抖器重新开始计稳定时间。
-    settleDebouncer.calculate(false);
-  }
-
   /** 写入本周期目标（米）：按行程限幅后交给 Motion Magic。 */
-  private void applyGoal(double meters) {
-    targetMeters = config.clampGoal(meters);
+  private void applyGoal(double goalMeters) {
+    var mechanics = config.mechanics();
+    targetMeters = Math.clamp(goalMeters, mechanics.minMeters(), mechanics.maxMeters());
     io.setPositionMeters(targetMeters);
   }
 
-  /** 是否停在指定位置：位置在容差内、速度低于稳定阈值，并保持一段时间。 */
-  private boolean atTarget(double meters) {
-    return settleDebouncer.calculate(withinTarget(meters));
-  }
-
-  /** 运动超时：没有停在指定位置，并且可运动时间达到时限。 */
-  private boolean motionTimedOut(double meters) {
-    return !withinTarget(meters) && movableTime.hasElapsed(config.timeoutSeconds());
-  }
-
-  private boolean withinTarget(double meters) {
-    return Math.abs(inputs.positionMeters - meters) < config.toleranceMeters()
-        && Math.abs(inputs.velocityMps) < config.settleVelocityMps();
+  private boolean withinTarget(double goalMeters) {
+    var arrival = config.arrival();
+    return Math.abs(inputs.positionMeters - goalMeters) < arrival.toleranceMeters()
+        && Math.abs(inputs.velocityMps) < arrival.settleVelocityMps();
   }
 
   /** 记下故障原因并零输出。 */

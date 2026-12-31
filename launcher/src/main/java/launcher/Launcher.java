@@ -84,8 +84,16 @@ public final class Launcher extends ToolkitApp {
     }
   }
 
-  private static final List<Row> ADVANCED_FIELDS =
-      List.of(Row.GRIP, Row.WEAR, Row.CLEARANCE, Row.BATTERY, Row.STREAMS, Row.SEED);
+  // 显示、重置和生成参数共用这张表。EnumMap 按 Row 的声明顺序显示。
+  private static final Map<Row, String> ADVANCED_FIELDS =
+      new EnumMap<>(
+          Map.of(
+              Row.GRIP, "wheelGrip",
+              Row.WEAR, "wheelWearMm",
+              Row.CLEARANCE, "frameClearanceMm",
+              Row.BATTERY, "battery",
+              Row.STREAMS, "frc.sim.vision.streams",
+              Row.SEED, "frc.sim.seed"));
 
   // 只有终端线程处理完结果，才允许再次提交。子进程退出本身不解锁表单。
   private enum State {
@@ -192,8 +200,8 @@ public final class Launcher extends ToolkitApp {
       return;
     }
     switch (key) {
-      case UP -> move(-1);
-      case DOWN, TAB -> move(1);
+      case UP -> moveFocus(-1);
+      case DOWN, TAB -> moveFocus(1);
       case LEFT -> cycle(focus, -1);
       case RIGHT -> cycle(focus, 1);
     }
@@ -217,9 +225,9 @@ public final class Launcher extends ToolkitApp {
     }
     switch (key.codePoint()) {
       case 'r', 'R' -> reloadProject();
-      case '1' -> page(Page.SIM);
-      case '2' -> page(Page.ROBOT);
-      case '3' -> page(Page.CHECK);
+      case '1' -> switchPage(Page.SIM);
+      case '2' -> switchPage(Page.ROBOT);
+      case '3' -> switchPage(Page.CHECK);
     }
   }
 
@@ -238,18 +246,25 @@ public final class Launcher extends ToolkitApp {
       return;
     }
     switch (row) {
-      case ACTION -> startSelection();
+      case ACTION -> {
+        try {
+          start(createSelectedJob());
+        } catch (IllegalArgumentException error) {
+          notice = error.getMessage();
+        }
+      }
       case ADVANCED -> expanded = !expanded;
       case RESET -> {
-        values.keySet().removeAll(ADVANCED_FIELDS);
-        preview();
+        values.keySet().removeAll(ADVANCED_FIELDS.keySet());
+        showPreview();
       }
     }
   }
 
-  private void move(int step) {
-    var rows = rows();
-    focus = rows.get(Math.floorMod(rows.indexOf(focus) + step, rows.size()));
+  private void moveFocus(int step) {
+    var visibleRows = rows();
+    int next = Math.floorMod(visibleRows.indexOf(focus) + step, visibleRows.size());
+    focus = visibleRows.get(next);
   }
 
   void cycle(Row row, int step) {
@@ -279,24 +294,24 @@ public final class Launcher extends ToolkitApp {
       case ENTER, TAB, UP, DOWN -> {
         values.put(focus, edit.text());
         edit = null;
-        preview();
+        showPreview();
         int step = key.code() == KeyCode.UP ? -1 : 1;
-        move(step);
+        moveFocus(step);
       }
       default -> TextEditing.handle(edit, key, ch -> edit.length() < 32 && numericCharacter(ch));
     }
   }
 
-  void page(Page next) {
+  void switchPage(Page next) {
     page = next;
     focus = rows().getFirst();
-    preview();
+    showPreview();
   }
 
   void select(Row row, String choice) {
     focus = row;
     setChoice(row, choice);
-    preview();
+    showPreview();
   }
 
   private void setChoice(Row row, String choice) {
@@ -321,7 +336,7 @@ public final class Launcher extends ToolkitApp {
     }
     rows.add(Row.ADVANCED);
     if (expanded) {
-      rows.addAll(ADVANCED_FIELDS);
+      rows.addAll(ADVANCED_FIELDS.keySet());
       rows.add(Row.RESET);
     }
     if (!value(Row.WORLD).equals("practice")) {
@@ -357,19 +372,11 @@ public final class Launcher extends ToolkitApp {
     start(Gradle.query());
   }
 
-  private void startSelection() {
-    try {
-      start(selection());
-    } catch (IllegalArgumentException error) {
-      notice = error.getMessage();
-    }
-  }
-
   boolean fullBuild() {
     return page == Page.CHECK && value(Row.SCOPE).equals("build");
   }
 
-  private Gradle selection() {
+  private Gradle createSelectedJob() {
     if (fullBuild()) {
       return Gradle.build();
     }
@@ -391,13 +398,12 @@ public final class Launcher extends ToolkitApp {
 
   Map<String, String> overrides() {
     var result = new HashMap<String, String>();
-    result.put("wheelGrip", value(Row.GRIP));
-    result.put("wheelWearMm", value(Row.WEAR));
-    result.put("frameClearanceMm", value(Row.CLEARANCE));
-    result.put("frc.sim.seed", value(Row.SEED));
-    result.put("battery", value(Row.BATTERY));
-    result.put("frc.sim.vision.streams", value(Row.STREAMS));
-    result.values().removeIf(String::isBlank);
+    for (var field : ADVANCED_FIELDS.entrySet()) {
+      String setting = value(field.getKey());
+      if (!setting.isBlank()) {
+        result.put(field.getValue(), setting);
+      }
+    }
     return result;
   }
 
@@ -411,7 +417,7 @@ public final class Launcher extends ToolkitApp {
 
   private void start(Gradle next) {
     notice = "";
-    screen.follow();
+    screen.scrollLogToBottom();
     state = State.RUNNING;
     job = next;
     job.start();
@@ -439,7 +445,7 @@ public final class Launcher extends ToolkitApp {
     setChoice(Row.WORLD, project.world());
     setChoice(Row.TARGET_WORLD, project.world());
     setChoice(Row.TEAM, project.team());
-    preview();
+    showPreview();
   }
 
   private void stopSimulation() {
@@ -449,10 +455,10 @@ public final class Launcher extends ToolkitApp {
     }
   }
 
-  private void preview() {
+  private void showPreview() {
     state = State.PREVIEW;
     notice = "";
-    screen.follow();
+    screen.scrollLogToBottom();
   }
 
   private String status() {
@@ -479,7 +485,7 @@ public final class Launcher extends ToolkitApp {
       return job.output();
     }
     try {
-      return List.of("$ " + selection().command());
+      return List.of("$ " + createSelectedJob().command());
     } catch (IllegalArgumentException error) {
       return List.of(error.getMessage());
     }

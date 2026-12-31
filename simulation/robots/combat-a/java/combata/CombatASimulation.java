@@ -6,11 +6,10 @@ import combata.installation.InstalledCameras;
 import combata.installation.MotorWiring;
 import combata.installation.OnboardPower;
 import combata.logging.CameraLog;
-import combata.logging.FieldLog;
-import combata.logging.ImpactLog;
 import combata.logging.PowerLog;
 import combata.logging.WorldLog;
 import combata.world.PhysicsLoop;
+import combata.world.PhysicsLoop.Sample;
 import combata.world.WorldAssembly;
 import combata.world.WorldOptions;
 import combata.world.WorldOptions.Exercise;
@@ -32,7 +31,6 @@ public final class CombatASimulation implements SimHardware {
   private OnboardPower power;
   private InstalledCameras cameras;
   private PhysicsLoop loop;
-  private ImpactLog impactLog;
   private WorldLog log;
   private PowerLog powerLog;
   private boolean closed;
@@ -57,7 +55,6 @@ public final class CombatASimulation implements SimHardware {
       Part bumper = null;
       if (scene.impactCar() != null) {
         bumper = scene.impactSpec().bumper();
-        impactLog = new ImpactLog(scene.impactSpec());
       }
 
       String condition =
@@ -70,21 +67,16 @@ public final class CombatASimulation implements SimHardware {
       this.cameras =
           new InstalledCameras(
               cameras, scene.field(), options.seed(), condition, streams, new CameraLog(), bumper);
-      power =
-          new OnboardPower(
-              pdpAddress, options.battery(), options.condition(), drive, lift, PhysicsLoop.PERIOD);
+      power = new OnboardPower(pdpAddress, options, drive, lift, PhysicsLoop.PERIOD);
       powerLog = new PowerLog(power.spec(), power.initialCharge());
       loop =
           new PhysicsLoop(
               world,
-              scene.car(),
-              scene.impactCar(),
+              scene,
               MotorWiring.drive(drive),
-              MotorWiring.elevator(lift, ElevatorConfig.combatA()),
+              MotorWiring.elevator(lift, ElevatorConfig.combatA().mechanics()),
               power);
-      log = new WorldLog(scene.spec(), exercise == Exercise.RAMP);
-      FieldLog.record(scene.layout(), scene.field());
-      WorldLog.start(options, scene.spec());
+      log = new WorldLog(options, scene);
       Runtime.getRuntime().addShutdownHook(shutdown);
       loop.start();
     } catch (RuntimeException | Error failure) {
@@ -102,20 +94,16 @@ public final class CombatASimulation implements SimHardware {
     var snapshot = loop.capture(RobotState.isEnabled());
     var current = snapshot.current();
     var last = current.last();
-    var pose = last.pose();
+    var robotPose = Sample.bodyPose(last.car());
 
     power.publish(current.power());
     powerLog.record(current.power(), snapshot.power());
-    Pose3d other = null;
+    Pose3d impactPose = null;
     if (last.impact() != null) {
-      other = PhysicsLoop.Sample.pose(last.impact().car());
+      impactPose = Sample.bodyPose(last.impact().car());
     }
-    cameras.update(pose, other);
-    log.record(snapshot, pose);
-
-    if (last.impact() != null) {
-      impactLog.record(last.impact());
-    }
+    cameras.update(robotPose, impactPose);
+    log.record(snapshot, robotPose, impactPose);
   }
 
   @Override

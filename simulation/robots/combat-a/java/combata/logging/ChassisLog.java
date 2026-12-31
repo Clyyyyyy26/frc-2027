@@ -68,7 +68,7 @@ final class ChassisLog {
     var current = batch.last();
     Logger.recordOutput("Simulation/GroundTruth", pose.toPose2d());
     Logger.recordOutput("Simulation/GroundTruth3d", pose);
-    Logger.recordOutput("Simulation/TrueVelocity", Sample.velocity(current.car()));
+    Logger.recordOutput("Simulation/TrueVelocity", Sample.robotRelativeVelocity(current.car()));
 
     var driveTorqueNm = batch.torques().stream().mapToDouble(Input::driveNm).toArray();
     Logger.recordOutput("Simulation/Physics/DriveTorqueNm", driveTorqueNm);
@@ -83,9 +83,9 @@ final class ChassisLog {
     Logger.recordOutput("Simulation/Arena/Bumper", outline);
     Logger.recordOutput("Simulation/Physics/MassKg", chassis.massKg());
     Logger.recordOutput("Simulation/Physics/Inertia", chassis.inertia());
-    Logger.recordOutput("Simulation/Physics/WheelInertia", chassis.wheelInertia());
-    Logger.recordOutput("Simulation/Physics/Radius", chassis.wheelRadius());
-    Logger.recordOutput("Simulation/Physics/Friction", chassis.friction());
+    Logger.recordOutput("Simulation/Physics/WheelInertia", chassis.wheelDynamics().inertia());
+    Logger.recordOutput("Simulation/Physics/Radius", chassis.wheelDynamics().radius());
+    Logger.recordOutput("Simulation/Physics/Friction", chassis.wheelDynamics().friction());
 
     wheels(current, "WheelAngle", WheelState::radians);
     wheels(current, "WheelSpeed", WheelState::radiansPerSecond);
@@ -191,7 +191,7 @@ final class ChassisLog {
       var car = sample.car();
       var m = car.spatial();
       times[i] = sample.time();
-      poses[i] = Sample.pose(car);
+      poses[i] = Sample.bodyPose(car);
       centers[i] = point(m.center());
       velocities[i] = point(m.centerVelocity());
       vertical[i] = m.centerVelocity().z();

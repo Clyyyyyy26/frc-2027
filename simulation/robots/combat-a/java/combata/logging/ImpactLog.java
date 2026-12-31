@@ -10,11 +10,12 @@ import org.littletonrobotics.junction.Logger;
 import org.wpilib.math.geometry.Pose2d;
 import org.wpilib.math.geometry.Pose3d;
 
-public record ImpactLog(ChassisSpec chassis) {
+final class ImpactLog {
+  private ImpactLog() {}
+
   private static final String KEY = "Simulation/ImpactCar/";
 
-  public void record(Frame frame) {
-    var pose = Sample.pose(frame.car());
+  static void record(ChassisSpec chassis, Frame frame, Pose3d pose) {
     var velocity = frame.car().fieldVelocity();
 
     Logger.recordOutput(KEY + "Pose", new Pose2d[] {pose.toPose2d()});
@@ -24,8 +25,8 @@ public record ImpactLog(ChassisSpec chassis) {
         ArenaLayout.outline(
             chassis.bumper().length(), chassis.bumper().width(), Sample.bumperPose(frame.car())));
     Logger.recordOutput(KEY + "MassKg", chassis.massKg());
-    Logger.recordOutput(KEY + "Radius", chassis.wheelRadius());
-    Logger.recordOutput(KEY + "Friction", chassis.friction());
+    Logger.recordOutput(KEY + "Radius", chassis.wheelDynamics().radius());
+    Logger.recordOutput(KEY + "Friction", chassis.wheelDynamics().friction());
     Logger.recordOutput(KEY + "ElapsedSeconds", frame.elapsedSeconds());
     Logger.recordOutput(KEY + "Request", frame.request());
     Logger.recordOutput(KEY + "Speed", Math.hypot(velocity.vx(), velocity.vy()));

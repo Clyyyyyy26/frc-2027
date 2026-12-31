@@ -2,7 +2,7 @@
 // 联盟与时间同属框架全局状态：经容器统一入口注入，不在输入层复制记录。
 package frc.robot.controls;
 
-import frc.robot.subsystems.drive.DriveConfig.DriveModel;
+import frc.robot.subsystems.drive.DriveConfig.DriveLimits;
 import java.util.Optional;
 import java.util.function.Supplier;
 import org.littletonrobotics.junction.Logger;
@@ -27,7 +27,7 @@ public final class DriverControls {
       var raw = new ChassisVelocities(forward / norm, left / norm, 0);
       double lateral = raw.toRobotRelative(axis.minus(forwardDirection)).vy;
 
-      return manualOverride(turn, lateral);
+      return exceedsOverrideThreshold(turn, lateral);
     }
 
     public double speedScale() {
@@ -39,12 +39,12 @@ public final class DriverControls {
     }
 
     /** 把驾驶员视角的摇杆转换到指定的车头或目标轴坐标系。 */
-    public ChassisVelocities velocityIn(DriveModel model, Rotation2d heading) {
+    public ChassisVelocities velocityIn(DriveLimits limits, Rotation2d heading) {
       // 死区和平方曲线只作用于摇杆合量。两轴共用缩放比例，斜推时方向才不会偏。
       double magnitude = Math.hypot(forward, left);
       double shaped = MathUtil.applyDeadband(Math.min(magnitude, 1), .08);
       double scale = speedScale();
-      double speed = shaped * shaped * model.maxVelocity() * scale;
+      double speed = shaped * shaped * limits.maxVelocity() * scale;
       double vx = 0;
       double vy = 0;
 
@@ -54,9 +54,9 @@ public final class DriverControls {
       }
 
       double rotation = MathUtil.applyDeadband(Math.clamp(turn, -1, 1), .08);
-      double omega = Math.copySign(rotation * rotation, rotation) * model.maxOmega() * scale;
-      var velocity = new ChassisVelocities(vx, vy, omega);
-      return velocity.toRobotRelative(heading.minus(forwardDirection));
+      double omega = Math.copySign(rotation * rotation, rotation) * limits.maxOmega() * scale;
+      var driverVelocity = new ChassisVelocities(vx, vy, omega);
+      return driverVelocity.toRobotRelative(heading.minus(forwardDirection));
     }
   }
 
@@ -124,18 +124,19 @@ public final class DriverControls {
     }
 
     // Back 与其他辅助冲突，或松开 Back 后仍按着其他辅助，都要等全部松开。
-    if (pathfindHeld() || active == Assist.PATHFIND) {
-      if (alignmentHeld()) {
-        suppressAssist();
-        return;
-      }
+    boolean backHeld = pathfindHeld();
+    if ((backHeld || active == Assist.PATHFIND) && alignmentHeld()) {
+      suppressAssist();
+      return;
+    }
 
+    // 按优先级选一个辅助。松开高优先级按键，不能自动接续低优先级动作。
+    if (backHeld) {
       active = Assist.PATHFIND;
       return;
     }
 
-    // 优先级从高到低。松开高优先级按键，不能自动接续低优先级动作。
-    if (alignPose()) {
+    if (poseAlignHeld()) {
       active = Assist.POSE;
       return;
     }
@@ -143,7 +144,7 @@ public final class DriverControls {
       suppressAssist();
       return;
     }
-    if (lateralAlign()) {
+    if (lateralAlignHeld()) {
       active = Assist.LATERAL;
       return;
     }
@@ -177,18 +178,18 @@ public final class DriverControls {
   }
 
   public boolean alignmentHeld() {
-    return alignPose() || lateralAlign() || inputs.holdHeading;
+    return poseAlignHeld() || lateralAlignHeld() || inputs.holdHeading;
   }
 
   Assist assist() {
     return active;
   }
 
-  private boolean alignPose() {
+  private boolean poseAlignHeld() {
     return alignmentEnabled && inputs.alignPose;
   }
 
-  private boolean lateralAlign() {
+  private boolean lateralAlignHeld() {
     return alignmentEnabled && inputs.lateralAlign;
   }
 
@@ -200,21 +201,20 @@ public final class DriverControls {
     return inputs.dpadDown;
   }
 
-  /** 任何真实转向输入或明显平移都视为接管；断连视为无输入而不是接管。 */
+  /** 用原始转向量和平移合量判断驾驶员是否接管。 */
   public boolean manualOverride() {
-    return manualOverride(inputs.turn, Math.hypot(inputs.forward, inputs.left));
+    return exceedsOverrideThreshold(inputs.turn, Math.hypot(inputs.forward, inputs.left));
   }
 
   /** 沿线辅助传入横向投影，完整接管传入平移合量。 */
-  private static boolean manualOverride(double turn, double translation) {
+  private static boolean exceedsOverrideThreshold(double turn, double translation) {
     return Math.abs(turn) > .15 || Math.abs(translation) > .25;
   }
 
-  // 红方驾驶员前方朝 -X；未知联盟用零角数学基准，不把未知报告为蓝方。
   private Rotation2d allianceForward() {
-    var known = alliance.get();
+    var currentAlliance = alliance.get();
 
-    if (known.isPresent() && known.get() == Alliance.RED) {
+    if (currentAlliance.isPresent() && currentAlliance.get() == Alliance.RED) {
       return Rotation2d.ZERO;
     }
 

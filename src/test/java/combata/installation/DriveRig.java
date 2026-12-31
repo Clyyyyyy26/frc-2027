@@ -4,6 +4,7 @@ package combata.installation;
 
 import combata.world.PhysicsLoop;
 import combata.world.PhysicsLoop.Sample;
+import combata.world.WorldOptions.Tires;
 import ctre.PhoenixSwerve;
 import ctre.PhoenixSwerve.Mount;
 import ctre.PhoenixSwerve.Wheel;
@@ -39,7 +40,7 @@ public final class DriveRig implements AutoCloseable {
 
     // 反装时用无摩擦地面隔离其余三轮的拖动。
     if (reversed) {
-      spec = ChassisAssembly.build(config, 1, 0, 0, .10);
+      spec = ChassisAssembly.build(config, 1, new Tires(0, 0), .10);
       ports = reverseFirst(io.ports());
     } else {
       ports = MotorWiring.drive(io.ports());
@@ -70,11 +71,12 @@ public final class DriveRig implements AutoCloseable {
   }
 
   public ChassisVelocities velocity() {
-    return Sample.velocity(state);
+    return Sample.robotRelativeVelocity(state);
   }
 
   public double travel(int i) {
-    return state.wheels().get(i).radians() * DriveConfig.combatA().drive().wheelRadiusMeters();
+    return state.wheels().get(i).radians()
+        * DriveConfig.combatA().model().module().wheelRadiusMeters();
   }
 
   private static PhoenixSwerve reverseFirst(DriveIOSim.Ports devices) {

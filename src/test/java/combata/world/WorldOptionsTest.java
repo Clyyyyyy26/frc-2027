@@ -145,7 +145,7 @@ class WorldOptionsTest {
     var defaults = WorldOptions.parse(Exercise.MANUAL, new Properties(), PRACTICE);
 
     assertEquals(100, defaults.frameClearanceMm());
-    assertEquals(ChassisAssembly.nominal(config), WorldAssembly.chassis(config, defaults));
+    assertEquals(ChassisAssembly.nominal(config), ChassisAssembly.build(config, defaults));
 
     var props = new Properties();
     props.setProperty("frc.sim.wheelGrip", "0.8");
@@ -156,20 +156,24 @@ class WorldOptionsTest {
         List.of(
             Exercise.MANUAL, Exercise.GRIP, Exercise.POWER, Exercise.OPTICS, Exercise.CONTACT)) {
       var options = WorldOptions.parse(kind, props, PRACTICE);
-      var spec = WorldAssembly.chassis(config, options);
+      var spec = ChassisAssembly.build(config, options);
 
-      assertEquals(.96, spec.friction(), 1e-10);
-      assertEquals(.0498, spec.wheelRadius(), 1e-10);
+      var worn = spec.wheelDynamics();
+      assertEquals(.96, worn.friction(), 1e-10);
+      assertEquals(.0498, worn.radius(), 1e-10);
       assertEquals(44.45, options.frameClearanceMm());
-      assertEquals(.2008, 10 * config.drive().wheelRadiusMeters() / spec.wheelRadius() - 10, .001);
-      assertEquals(.0508, ChassisAssembly.nominal(config).wheelRadius(), 1e-10);
-      assertEquals(1.2, ChassisAssembly.nominal(config).friction());
+      double nominalRadius = config.model().module().wheelRadiusMeters();
+      assertEquals(.2008, 10 * nominalRadius / worn.radius() - 10, .001);
+
+      var nominal = ChassisAssembly.nominal(config).wheelDynamics();
+      assertEquals(.0508, nominal.radius(), 1e-10);
+      assertEquals(1.2, nominal.friction());
     }
 
     props.setProperty("frc.sim.condition", "heavy");
     assertEquals(
         46.2 * 1.2,
-        WorldAssembly.chassis(config, WorldOptions.parse(Exercise.GRIP, props, PRACTICE)).massKg());
+        ChassisAssembly.build(config, WorldOptions.parse(Exercise.GRIP, props, PRACTICE)).massKg());
 
     props.setProperty("frc.sim.condition", "weak");
     assertEquals(.8, WorldOptions.parse(Exercise.POWER, props, PRACTICE).tires().grip());

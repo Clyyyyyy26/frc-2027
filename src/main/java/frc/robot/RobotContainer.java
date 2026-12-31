@@ -5,8 +5,9 @@ package frc.robot;
 
 import frc.robot.Constants.Mode;
 import frc.robot.controls.ControlBindings;
-import frc.robot.controls.ControlsAssembly;
 import frc.robot.controls.DriverControls;
+import frc.robot.controls.DriverIO;
+import frc.robot.controls.DriverIOGamepad;
 import frc.robot.field.FieldAssembly;
 import frc.robot.field.FieldDefinition;
 import frc.robot.field.FieldNavigationGrid;
@@ -82,21 +83,48 @@ public final class RobotContainer implements AutoCloseable {
     return services.getFirst().get();
   }
 
-  /** 已装配的模块。生产由各模块的 Assembly 按运行模式创建，测试用替身 IO 创建。 */
-  public record Modules(
-      Drive drive,
-      DriverControls controls,
-      Vision vision,
-      ObstacleState obstacles,
-      FieldDefinition fieldDefinition,
-      FieldNavigationGrid grid,
-      Field field,
-      Elevator elevator,
-      Lights lights,
-      PowerIO powerIO,
-      PowerState powerState,
-      TalonFXLimitWriter limitWriter,
-      SimHardware hardware) {}
+  record Configs(
+      Mode mode,
+      DriveConfig drive,
+      VisionConfig vision,
+      LightsConfig lights,
+      ElevatorConfig elevator) {
+
+    // 实车按代号选配置。SIM 和 REPLAY 共用 CombatA 的双电压基线。
+    static Configs forMode(Mode mode) {
+      if (mode == Mode.COMBAT_B) {
+        return new Configs(
+            mode,
+            DriveConfig.combatB(),
+            VisionConfig.combatB(),
+            LightsConfig.combatB(),
+            ElevatorConfig.combatB());
+      }
+
+      return new Configs(
+          mode,
+          DriveConfig.combatA(),
+          VisionConfig.combatA(),
+          LightsConfig.combatA(),
+          ElevatorConfig.combatA());
+    }
+  }
+
+  /** 仅在启动期间逐项装配。先建共享状态，设备创建后立即登记，以便中途失败时关闭。 */
+  static final class Modules {
+    final PoseState poseState = new PoseState(Timer::getTimestamp);
+    final ObstacleState obstacles = new ObstacleState();
+    final PowerState powerState = new PowerState();
+
+    TalonFXLimitWriter limitWriter;
+    Drive drive;
+    Vision vision;
+    Lights lights;
+    DriverControls controls;
+    Elevator elevator;
+    PowerIO powerIO;
+    SimHardware hardware;
+  }
 
   private final PoseState poseState;
   private final HealthState healthState;
@@ -114,27 +142,26 @@ public final class RobotContainer implements AutoCloseable {
   private final RobotComponentState robotComponentState;
 
   private final PathPlannerBridge pathPlanner;
-  private final FieldNavigationGrid grid;
   private final GamePieceState gamePieceState;
 
   /** 唯一的构造器：连接各模块的依赖，安装常驻灯效、绑定与寻路入口。 */
-  public RobotContainer(PoseState poseState, Modules modules) {
-    this.poseState = poseState;
-    this.drive = modules.drive();
-    this.limitWriter = modules.limitWriter();
-    this.controls = modules.controls();
-    this.vision = modules.vision();
-    this.fieldDefinition = modules.fieldDefinition();
-    this.hardware = modules.hardware();
-    this.elevator = modules.elevator();
-    this.lights = modules.lights();
+  RobotContainer(Modules modules, FieldAssembly layout, FieldNavigationGrid grid) {
+    this.poseState = modules.poseState;
+    this.drive = modules.drive;
+    this.limitWriter = modules.limitWriter;
+    this.controls = modules.controls;
+    this.vision = modules.vision;
+    this.fieldDefinition = layout.definition();
+    this.hardware = modules.hardware;
+    this.elevator = modules.elevator;
+    this.lights = modules.lights;
 
     this.superstructure = new Superstructure(elevator);
     this.power =
         new PowerManager(
-            modules.powerIO(),
+            modules.powerIO,
             Timer::getTimestamp,
-            modules.powerState(),
+            modules.powerState,
             superstructure::powerIntent,
             List.of(drive::powerUsage, elevator::powerUsage));
 
@@ -150,61 +177,54 @@ public final class RobotContainer implements AutoCloseable {
     // 机构道具来源在此装配。
     this.gamePieceState = new GamePieceState(poseState, List.of());
 
-    grid = modules.grid();
-    pathPlanner =
-        new PathPlannerBridge(drive, poseState, modules.obstacles(), modules.field(), grid);
+    pathPlanner = new PathPlannerBridge(drive, poseState, modules.obstacles, layout.field(), grid);
 
     lights.installPersistent(this::alliance, poseState::healthy, poseState::precise);
     ControlBindings.install(this);
   }
 
   /** 生产装配：按运行模式调用各模块的 Assembly，再交给构造器连接。 */
-  public static RobotContainer create(
-      Mode mode,
-      DriveConfig driveConfig,
-      VisionConfig visionConfig,
-      LightsConfig lightsConfig,
-      ElevatorConfig elevatorConfig,
-      FieldAssembly layout) {
-    // PoseState 先于底盘创建：底盘每周期向它发布一次状态。
-    var poseState = new PoseState(Timer::getTimestamp);
-    var obstacles = new ObstacleState();
-    var powerState = new PowerState();
-    TalonFXLimitWriter limitWriter = null;
-
+  static RobotContainer create(Configs configs, FieldAssembly layout) {
+    var mode = configs.mode();
+    var modules = new Modules();
     if (mode != Mode.REPLAY) {
-      limitWriter = new TalonFXLimitWriter();
+      modules.limitWriter = new TalonFXLimitWriter();
     }
-
-    Drive drive = null;
-    Vision vision = null;
-    Lights lights = null;
-    Elevator elevator = null;
-    PowerIO power = null;
-    SimHardware hardware = null;
 
     try {
       var chassis =
           DriveAssembly.create(
-              mode, driveConfig, Timer::getTimestamp, poseState, powerState, limitWriter);
-      drive = chassis.drive();
+              mode, configs.drive(), modules.poseState, modules.powerState, modules.limitWriter);
+      modules.drive = chassis.drive();
 
       var cameras =
           VisionAssembly.create(
-              mode, visionConfig, layout.field(), drive, poseState, obstacles, Timer::getTimestamp);
-      vision = cameras.vision();
-      lights = LightsAssembly.create(mode, lightsConfig, Timer::getTimestamp).lights();
-      var controls = ControlsAssembly.create(mode, ALLIANCE);
+              mode,
+              configs.vision(),
+              layout.field(),
+              modules.drive,
+              modules.poseState,
+              modules.obstacles);
+      modules.vision = cameras.vision();
+      modules.lights = LightsAssembly.create(mode, configs.lights());
+
+      DriverIO driverIO;
+      if (mode == Mode.REPLAY) {
+        driverIO = new DriverIO() {};
+      } else {
+        driverIO = new DriverIOGamepad(0);
+      }
+      modules.controls = new DriverControls(driverIO, ALLIANCE);
 
       var lift =
           ElevatorAssembly.create(
-              mode, elevatorConfig, RobotState::isEnabled, powerState, limitWriter);
-      elevator = lift.elevator();
-      power = PowerAssembly.createIO(mode);
+              mode, configs.elevator(), modules.powerState, modules.limitWriter);
+      modules.elevator = lift.elevator();
+      modules.powerIO = PowerAssembly.createIO(mode);
 
       if (mode == Mode.SIM) {
-        hardware = loadSimHardware();
-        hardware.connect(
+        modules.hardware = loadSimHardware();
+        modules.hardware.connect(
             ((DriveIOSim) chassis.io()).ports(),
             ((ElevatorIOSim) lift.io()).ports(),
             cameras.ports(),
@@ -212,33 +232,16 @@ public final class RobotContainer implements AutoCloseable {
             layout.field());
       }
 
-      var fieldDefinition = layout.definition();
-      var grid = layout.loadGrid(mode);
-      return new RobotContainer(
-          poseState,
-          new Modules(
-              drive,
-              controls,
-              vision,
-              obstacles,
-              fieldDefinition,
-              grid,
-              layout.field(),
-              elevator,
-              lights,
-              power,
-              powerState,
-              limitWriter,
-              hardware));
+      return new RobotContainer(modules, layout, layout.loadGrid(mode));
     } catch (RuntimeException | Error failure) {
       // 逆序关闭已建资源。即便一项释放失败，也会停底盘线程并恢复桌面电压。
-      try (var distribution = power;
-          var chassis = drive;
-          var lift = elevator;
-          var leds = lights;
-          var cameras = vision;
-          var writer = limitWriter;
-          var devices = hardware) {
+      try (var distribution = modules.powerIO;
+          var chassis = modules.drive;
+          var lift = modules.elevator;
+          var leds = modules.lights;
+          var cameras = modules.vision;
+          var writer = modules.limitWriter;
+          var devices = modules.hardware) {
         throw failure;
       }
     }
@@ -257,16 +260,8 @@ public final class RobotContainer implements AutoCloseable {
     return fieldDefinition;
   }
 
-  public FieldNavigationGrid navigationGrid() {
-    return grid;
-  }
-
   public Drive drive() {
     return drive;
-  }
-
-  public Vision vision() {
-    return vision;
   }
 
   public Lights lights() {
@@ -275,10 +270,6 @@ public final class RobotContainer implements AutoCloseable {
 
   public DriverControls controls() {
     return controls;
-  }
-
-  public Elevator elevator() {
-    return elevator;
   }
 
   public Superstructure superstructure() {
